@@ -13,12 +13,96 @@ import fs from 'fs'
 import path from 'path'
 import os from 'os'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
-import icon from '../../resources/icon.png?asset'
+import iconPng from '../../resources/icon.png?asset'
+import iconIco from '../../resources/icon.ico?asset'
+import {
+  answerFromScreenshot,
+  getPrompts,
+  getPublicSettings,
+  saveSettings,
+  terminateOcr,
+  testConnection
+} from './ai'
+
+// Windows picks the closest size out of a multi-resolution .ico, which keeps
+// the taskbar button and Alt+Tab crisp; everything else takes the PNG.
+const icon = process.platform === 'win32' ? iconIco : iconPng
+
+// Must happen before 'ready'. Without it Electron falls back to the binary's
+// own name — which is literally "Electron" during development — and that name
+// is what Windows shows in the taskbar and what names the userData folder.
+app.setName('Defender Pro')
 
 let mainWindow = null
 // Survives window recreation (needed to shrink a transparent window on
 // Windows, which otherwise refuses to shrink via setSize once grown).
 let contentProtectionOn = false
+// Default on so the app doesn't get hidden behind other windows the moment
+// you click one (normal window-stacking behavior otherwise).
+let alwaysOnTopOn = true
+
+// Electron's default always-on-top level is 'floating', and on Windows every
+// level from 'floating' up to 'status' is placed *below* the taskbar band —
+// the same band a maximized or borderless-fullscreen app lands in. So when
+// another app opened "full", it covered this window: Electron still reported
+// the window as visible and focusable, but every click went to the app
+// underneath, which looks exactly like the app having frozen.
+// 'screen-saver' is the highest band (above the taskbar), which is where an
+// always-on-top overlay actually has to live.
+const ALWAYS_ON_TOP_LEVEL = 'screen-saver'
+
+function applyAlwaysOnTop(win) {
+  if (!win || win.isDestroyed()) return
+  if (!alwaysOnTopOn) {
+    win.setAlwaysOnTop(false)
+    return
+  }
+  // When two windows are both topmost, Windows orders them by whichever
+  // asserted it last — so simply being already-true is not enough to get back
+  // above an app that went fullscreen after us. Dropping and re-applying
+  // forces a fresh SetWindowPos(HWND_TOPMOST) that puts this window back on
+  // top. Neither call activates the window, so this never steals focus.
+  win.setAlwaysOnTop(false)
+  win.setAlwaysOnTop(true, ALWAYS_ON_TOP_LEVEL)
+}
+
+// There is no event for "another window just covered us" — an app going
+// fullscreen claims topmost for itself and Electron is never told — so the
+// only way to stay on top is to re-assert it on a timer. Two cheap
+// SetWindowPos calls per second, and only while a window is actually visible
+// and unfocused (if it's focused it's already on top).
+const TOP_REASSERT_INTERVAL_MS = 1000
+let alwaysOnTopWatchdog = null
+
+function startAlwaysOnTopWatchdog() {
+  if (alwaysOnTopWatchdog) return
+  // Global shortcuts are dispatched on the main process, so anything that
+  // blocks its event loop also stops every shortcut from firing — the app
+  // then looks completely dead rather than just covered. This timer is
+  // supposed to tick once a second, so how late it actually is measures how
+  // long the main process was blocked. Logged so a real stall can be told
+  // apart from a window that is merely buried.
+  let lastTickAt = Date.now()
+  alwaysOnTopWatchdog = setInterval(() => {
+    const now = Date.now()
+    const lateBy = now - lastTickAt - TOP_REASSERT_INTERVAL_MS
+    lastTickAt = now
+    if (lateBy > 1500) {
+      console.warn(`[main] event loop blocked for ~${lateBy}ms — shortcuts were dead meanwhile`)
+    }
+    if (!alwaysOnTopOn) return
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (win.isDestroyed() || !win.isVisible() || win.isFocused()) continue
+      applyAlwaysOnTop(win)
+    }
+  }, TOP_REASSERT_INTERVAL_MS)
+}
+
+function stopAlwaysOnTopWatchdog() {
+  if (!alwaysOnTopWatchdog) return
+  clearInterval(alwaysOnTopWatchdog)
+  alwaysOnTopWatchdog = null
+}
 
 // DevTools in a detached window keeps its own taskbar entry, so close it too.
 function hideApp() {
@@ -29,39 +113,112 @@ function hideApp() {
   }
 }
 
+// Drags a window out from under whatever is covering it and gives it the
+// foreground. show()/focus() alone are not enough on Windows: a window in a
+// lower always-on-top band can only be raised *within* its own band, so while
+// a fullscreen app holds the top band this window stays unreachable no matter
+// how often it is shown. Forcing the top band first is what lets it escape.
+function forceForeground(win) {
+  if (!win || win.isDestroyed()) return
+  if (win.isMinimized()) win.restore()
+  if (!win.isVisible()) win.show()
+  // Hiding sets skipTaskbar unconditionally; restore the user's real setting
+  // so the taskbar button comes back unless capture protection is on.
+  win.setSkipTaskbar(contentProtectionOn)
+  // Claim the top band even when always-on-top is switched off — otherwise
+  // there is no way back onto the screen from under a fullscreen window.
+  win.setAlwaysOnTop(true, ALWAYS_ON_TOP_LEVEL)
+  win.moveTop()
+  win.focus()
+  // If the user has always-on-top off, let go of the top band once the
+  // window has actually been raised, so this stays a rescue and not a
+  // silent override of their setting.
+  if (!alwaysOnTopOn) {
+    setTimeout(() => {
+      if (!win.isDestroyed()) win.setAlwaysOnTop(false)
+    }, 500)
+  }
+}
+
 function showApp() {
   for (const win of BrowserWindow.getAllWindows()) {
-    win.show()
+    forceForeground(win)
   }
+  app.focus({ steal: true })
   mainWindow?.focus()
 }
 
+// The renderer only ever draws this into a ~46×30 status thumbnail, so
+// shipping the full-resolution screenshot to it (~560 KB of base64 per
+// capture, held in React state) is pure waste.
+const PREVIEW_WIDTH = 240
+const PREVIEW_QUALITY = 70
+
+function toPreviewDataUrl(image) {
+  const small =
+    image.getSize().width > PREVIEW_WIDTH
+      ? image.resize({ width: PREVIEW_WIDTH, quality: 'good' })
+      : image
+  return `data:image/jpeg;base64,${small.toJPEG(PREVIEW_QUALITY).toString('base64')}`
+}
+
+// desktopCapturer.getSources() is a native call with no timeout of its own;
+// it has been observed to hang indefinitely on some Windows machines (GPU
+// driver hiccups, DRM-protected content on screen, etc.). Without a bound
+// here, that hang would leave the window hidden forever (showApp() below
+// never runs) and captureBusy stuck true forever — i.e. the whole app
+// looking permanently frozen/hidden until it's killed and restarted.
+const CAPTURE_SOURCES_TIMEOUT_MS = 8000
+
 // Hides the app window, captures the whole screen behind it, restores the
-// window, and returns the path to the saved PNG (app itself is never in frame).
+// window, and returns the saved PNG's path plus a small preview for the UI
+// (the app itself is never in frame). Returns null if anything failed.
 async function captureScreen() {
   hideApp()
   await new Promise((r) => setTimeout(r, 250))
+
+  let image = null
   try {
     const display = screen.getPrimaryDisplay()
     const scaleFactor = display.scaleFactor || 1
-    const sources = await desktopCapturer.getSources({
-      types: ['screen'],
-      thumbnailSize: {
-        width: Math.round(display.size.width * scaleFactor),
-        height: Math.round(display.size.height * scaleFactor)
-      }
-    })
+    const sources = await Promise.race([
+      desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: {
+          width: Math.round(display.size.width * scaleFactor),
+          height: Math.round(display.size.height * scaleFactor)
+        }
+      }),
+      new Promise((_, reject) =>
+        setTimeout(
+          () => reject(new Error('Timed out waiting for desktopCapturer.getSources()')),
+          CAPTURE_SOURCES_TIMEOUT_MS
+        )
+      )
+    ])
     const source = sources.find((s) => s.display_id === String(display.id)) || sources[0]
     if (!source || source.thumbnail.isEmpty()) throw new Error('No screen source available')
-
-    const tempFile = path.join(os.tmpdir(), 'screenshot-' + Date.now() + '.png')
-    fs.writeFileSync(tempFile, source.thumbnail.toPNG())
-    console.log('Screenshot saved:', tempFile, fs.statSync(tempFile).size, 'bytes')
-    showApp()
-    return tempFile
+    image = source.thumbnail
   } catch (err) {
     console.error('Screen capture failed:', err)
+    return null
+  } finally {
+    // The pixels are already in memory by this point, so bring the window
+    // back before doing any encoding/disk work — that keeps it hidden for
+    // the capture itself and nothing more.
     showApp()
+  }
+
+  try {
+    const tempFile = path.join(os.tmpdir(), 'screenshot-' + Date.now() + '.png')
+    const png = image.toPNG()
+    // Async so a multi-megabyte write doesn't block the main process (and
+    // with it every window and global shortcut) while it lands on disk.
+    await fs.promises.writeFile(tempFile, png)
+    console.log('Screenshot saved:', tempFile, png.length, 'bytes')
+    return { path: tempFile, preview: toPreviewDataUrl(image) }
+  } catch (err) {
+    console.error('Saving the screenshot failed:', err)
     return null
   }
 }
@@ -161,22 +318,31 @@ async function searchGoogleLensInWebview(contentsId, imagePath, notify = () => {
       })
     }
 
+    const iconSelector =
+      '[aria-label*="image" i], [aria-label*="camera" i], div[jsaction*="drag"] svg, .nDcEnd'
+
     // Click the camera / "search by image" icon so Google renders the
-    // upload modal (and its file input) into the DOM.
-    console.log('[lens] clicking search-by-image icon')
-    await withTimeout(
-      evalJS(`
+    // upload modal (and its file input) into the DOM. Poll for the icon to
+    // actually exist first instead of assuming the page is ready immediately.
+    const clickSearchByImageIcon = async () => {
+      console.log('[lens] waiting for search-by-image icon...')
+      await pollUntil(
+        () => evalJS(`!!document.querySelector(${JSON.stringify(iconSelector)})`),
+        6000
+      )
+      console.log('[lens] clicking search-by-image icon')
+      return withTimeout(
+        evalJS(`
           (function() {
-            const el = document.querySelector('[aria-label*="image" i], [aria-label*="camera" i], div[jsaction*="drag"] svg, .nDcEnd');
+            const el = document.querySelector(${JSON.stringify(iconSelector)});
             if (el) { el.click(); return true; }
             return false;
           })();
         `),
-      'click search-by-image icon'
-    )
-
-    // Give the modal a moment to render its (otherwise hidden) file input.
-    await new Promise((r) => setTimeout(r, 600))
+        'click search-by-image icon'
+      )
+    }
+    await clickSearchByImageIcon()
 
     const findFileInputNodeId = async (label) => {
       const { root } = await withTimeout(
@@ -193,12 +359,26 @@ async function searchGoogleLensInWebview(contentsId, imagePath, notify = () => {
       return nodeId
     }
 
-    let nodeId = await findFileInputNodeId('')
+    // Poll for the file input to actually show up (the upload modal can
+    // take a moment to render it after the icon click) instead of checking
+    // once after a flat delay.
+    const waitForFileInputNodeId = async (label, timeoutMs = 4000) => {
+      const deadline = Date.now() + timeoutMs
+      let nodeId = null
+      while (Date.now() < deadline) {
+        nodeId = await findFileInputNodeId(label)
+        if (nodeId) return nodeId
+        await new Promise((r) => setTimeout(r, 300))
+      }
+      return nodeId
+    }
+
+    let nodeId = await waitForFileInputNodeId('')
 
     if (!nodeId) {
       // Likely landed on a leftover Lens results page instead of the plain
-      // upload page — force a hard reload (bypassing cache/redirect) and
-      // retry once before giving up.
+      // upload page — force a hard reload (bypassing cache/redirect),
+      // re-click the icon, and retry once before giving up.
       console.warn('[lens] upload field missing, forcing a hard reload and retrying')
       wc.reloadIgnoringCache()
       await withTimeout(
@@ -206,8 +386,8 @@ async function searchGoogleLensInWebview(contentsId, imagePath, notify = () => {
         'hard reload',
         15000
       )
-      await new Promise((r) => setTimeout(r, 600))
-      nodeId = await findFileInputNodeId(' (retry)')
+      await clickSearchByImageIcon()
+      nodeId = await waitForFileInputNodeId(' (retry)')
     }
 
     if (!nodeId) throw new Error('Could not find the upload field on Google Images')
@@ -247,7 +427,7 @@ async function searchGoogleLensInWebview(contentsId, imagePath, notify = () => {
     )
     if (!boxReady) console.warn('[lens] search box never appeared, trying anyway')
 
-    const queryText = 'answer please'
+    const queryText = getPrompts().lens
     console.log('[lens] typing query text:', queryText)
     const fillResult = await withTimeout(
       evalJS(`
@@ -303,8 +483,28 @@ async function searchGoogleLensInWebview(contentsId, imagePath, notify = () => {
           })();
         `)
 
-      console.log('[lens] submitted combined image + text search')
-      notify('Done')
+      // Put real keyboard focus back on the page content (not just the DOM
+      // active element) so arrow keys actually scroll it afterwards.
+      wc.focus()
+      await evalJS('document.body.focus(); window.focus();')
+
+      // Google occasionally rejects the combined image+text request with a
+      // dead-end "400. That's an error" page — detect it and bounce back to
+      // a clean Google Images page instead of leaving the user stuck on it.
+      const hitErrorPage = await withTimeout(
+        evalJS(`document.body.innerText.toLowerCase().includes("that's an error")`),
+        'check for Google error page',
+        5000
+      ).catch(() => false)
+      if (hitErrorPage) {
+        console.warn('[lens] Google returned an error page, resetting to a clean page')
+        await safeLoadURL('about:blank')
+        await safeLoadURL('https://images.google.com/')
+        notify('Google rejected that search — press Capture to try again')
+      } else {
+        console.log('[lens] submitted combined image + text search')
+        notify('Done')
+      }
     } else {
       console.warn('[lens] could not find the "Add to your search" box')
       notify('Could not find the search box, showing image-only results')
@@ -321,9 +521,11 @@ function createWindow(bounds) {
     height: bounds?.height ?? 670,
     ...(bounds ? { x: bounds.x, y: bounds.y } : {}),
     show: false,
+    title: 'Defender Pro',
     autoHideMenuBar: true,
     skipTaskbar: true,
     resizable: true,
+    alwaysOnTop: alwaysOnTopOn,
     // Lets the renderer make its background crisply see-through when
     // "Invisible to screen share" is on — must be set here, can't be
     // toggled afterwards. Trade-off: Windows drops drag-to-resize AND
@@ -333,7 +535,7 @@ function createWindow(bounds) {
     // instead (see window:resize-by below).
     transparent: true,
     backgroundColor: '#00000000',
-    ...(process.platform === 'linux' ? { icon } : {}),
+    icon,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: false,
@@ -346,8 +548,39 @@ function createWindow(bounds) {
   mainWindow.setContentProtection(contentProtectionOn)
   mainWindow.setSkipTaskbar(contentProtectionOn)
   const thisWindow = mainWindow
+  // The constructor's alwaysOnTop option uses the default 'floating' level,
+  // which on Windows sits below the taskbar band — re-apply it at the level
+  // that actually keeps the window above fullscreen apps.
+  applyAlwaysOnTop(thisWindow)
   thisWindow.on('ready-to-show', () => {
     thisWindow.show()
+    applyAlwaysOnTop(thisWindow)
+  })
+  // Whenever something else takes the foreground (an app going fullscreen is
+  // exactly this), immediately put this window back on top instead of waiting
+  // up to a second for the watchdog tick.
+  thisWindow.on('blur', () => applyAlwaysOnTop(thisWindow))
+  // Safety net: if ready-to-show never fires (e.g. a load failure), the
+  // window would otherwise stay invisible forever — force it visible.
+  setTimeout(() => {
+    if (!thisWindow.isDestroyed() && !thisWindow.isVisible()) thisWindow.show()
+  }, 3000)
+
+  // A genuinely wedged renderer (infinite loop, blocked main-world script)
+  // leaves the window painted but dead to every click. Electron tells us when
+  // that happens, so recover instead of leaving the user with a frozen app.
+  thisWindow.webContents.on('unresponsive', () => {
+    console.warn('[window] renderer stopped responding — reloading it')
+    if (!thisWindow.isDestroyed()) thisWindow.webContents.reload()
+  })
+  thisWindow.webContents.on('responsive', () => {
+    console.log('[window] renderer is responsive again')
+  })
+  // A crashed/killed renderer paints nothing and never recovers on its own.
+  thisWindow.webContents.on('render-process-gone', (_event, details) => {
+    console.error('[window] renderer process gone:', details.reason)
+    if (details.reason === 'clean-exit' || thisWindow.isDestroyed()) return
+    thisWindow.webContents.reload()
   })
 
   // Guarded by identity: when shrinking recreates the window, the *old*
@@ -375,7 +608,7 @@ function createWindow(bounds) {
 // Some APIs can only be used after this event occurs.
 app.whenReady().then(() => {
   // Set app user model id for windows
-  electronApp.setAppUserModelId('com.electron')
+  electronApp.setAppUserModelId('com.defenderpro.app')
 
   // Default open or close DevTools by F12 in development
   // and ignore CommandOrControl + R in production.
@@ -405,21 +638,60 @@ app.whenReady().then(() => {
     if (captureBusy) return { error: 'Already capturing — please wait' }
     if (typeof contentsId !== 'number') return { error: 'No target browser view' }
     captureBusy = true
+    let shot = null
     try {
-      const tempFilePath = await captureScreen()
-      if (!tempFilePath) return { error: 'Screen capture failed' }
+      shot = await captureScreen()
+      if (!shot) return { error: 'Screen capture failed' }
 
-      const base64 = fs.readFileSync(tempFilePath).toString('base64')
       const notify = (status) => event.sender.send('lens-progress', status)
-      await searchGoogleLensInWebview(contentsId, tempFilePath, notify)
-      return { ok: true, base64 }
+      // Overall safety net: if anything inside hangs (a CDP call that never
+      // resolves, a debugger disconnect, etc.), this still fails after 45s
+      // instead of leaving captureBusy stuck forever and blocking every
+      // future capture silently.
+      await Promise.race([
+        searchGoogleLensInWebview(contentsId, shot.path, notify),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('Search timed out after 45s')), 45000)
+        )
+      ])
+      return { ok: true, preview: shot.preview }
     } catch (error) {
       console.error('Google Lens search failed:', error)
       return { error: error.message }
     } finally {
       captureBusy = false
+      // The screenshot can contain anything that was on screen — never leave
+      // it sitting in temp, on the failure paths either.
+      if (shot) fs.promises.unlink(shot.path).catch(() => {})
     }
   })
+
+  // Alternative to the Lens flow: capture → single multimodal API call (or
+  // local OCR when no key is configured). Shares captureBusy with the Lens
+  // handler so the two can never capture/hide the window at the same time.
+  ipcMain.handle('capture-and-answer', async (event) => {
+    if (captureBusy) return { error: 'Already capturing — please wait' }
+    captureBusy = true
+    let shot = null
+    try {
+      shot = await captureScreen()
+      if (!shot) return { error: 'Screen capture failed' }
+
+      const onProgress = (status) => event.sender.send('ai-progress', status)
+      const result = await answerFromScreenshot({ imagePath: shot.path, onProgress })
+      return { ok: true, preview: shot.preview, ...result }
+    } catch (error) {
+      console.error('AI answer failed:', error)
+      return { error: error.message }
+    } finally {
+      captureBusy = false
+      if (shot) fs.promises.unlink(shot.path).catch(() => {})
+    }
+  })
+
+  ipcMain.handle('ai:get-settings', () => getPublicSettings())
+  ipcMain.handle('ai:set-settings', (_event, settings) => saveSettings(settings || {}))
+  ipcMain.handle('ai:test-connection', () => testConnection())
 
   ipcMain.handle('window:set-content-protection', (_event, enabled) => {
     const on = Boolean(enabled)
@@ -428,6 +700,15 @@ app.whenReady().then(() => {
       win.setContentProtection(on)
       // The taskbar is itself captured during a share, so drop the button too.
       win.setSkipTaskbar(on)
+    }
+    return on
+  })
+
+  ipcMain.handle('window:set-always-on-top', (_event, enabled) => {
+    const on = Boolean(enabled)
+    alwaysOnTopOn = on
+    for (const win of BrowserWindow.getAllWindows()) {
+      applyAlwaysOnTop(win)
     }
     return on
   })
@@ -459,6 +740,9 @@ app.whenReady().then(() => {
   })
 
   createWindow()
+  // Keeps the window above apps that go fullscreen after it (see the
+  // watchdog's comment — there's no event for being covered).
+  startAlwaysOnTopWatchdog()
 
   // register() returns false (without throwing) if the combo is already
   // claimed by the OS or another app — log it so a silent failure is visible.
@@ -472,14 +756,33 @@ app.whenReady().then(() => {
     return ok
   }
 
-  // Bring the window back after it has been hidden.
+  // Rescue / hide toggle.
+  // Deliberately keyed on isFocused(), NOT isVisible(): a window buried under
+  // a fullscreen app is still "visible" as far as Electron is concerned, so
+  // branching on isVisible() made this shortcut *hide* the app at exactly the
+  // moment the user was pressing it to get the app back — which is why it
+  // looked like the shortcut did nothing. If the window is not the focused
+  // window, the user wants it back; only hide when it is genuinely in use.
+  // Debounced because Windows' key-repeat fires this repeatedly while held.
+  let lastHideToggleAt = 0
   registerShortcut('CommandOrControl+Shift+H', () => {
-    if (!mainWindow) return createWindow()
-    if (mainWindow.isVisible()) {
+    const now = Date.now()
+    if (now - lastHideToggleAt < 600) return
+    lastHideToggleAt = now
+    if (!mainWindow || mainWindow.isDestroyed()) return createWindow()
+    if (mainWindow.isVisible() && mainWindow.isFocused()) {
       hideApp()
     } else {
       showApp()
     }
+  })
+
+  // Unconditional "give me the window back", for when the toggle above has
+  // put it in a state the user can't see well enough to reason about. This
+  // one can only ever reveal the window, never hide it.
+  registerShortcut('CommandOrControl+Shift+R', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return createWindow()
+    showApp()
   })
 
   // Trigger Capture Screen from anywhere, even if the app isn't focused.
@@ -490,15 +793,23 @@ app.whenReady().then(() => {
     const now = Date.now()
     if (now - lastCaptureTriggerAt < 1500) return
     lastCaptureTriggerAt = now
-    mainWindow?.webContents.send('trigger-capture')
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    // The result is only useful if the window is actually reachable
+    // afterwards, so make sure it isn't left buried under a fullscreen app.
+    if (!mainWindow.isVisible()) showApp()
+    mainWindow.webContents.send('trigger-capture')
   })
 
   // Nudge the window around the screen with Ctrl + Arrow keys.
   const STEP = 40
   const moveWindow = (dx, dy) => {
-    if (!mainWindow) return
+    if (!mainWindow || mainWindow.isDestroyed()) return
     const [x, y] = mainWindow.getPosition()
     mainWindow.setPosition(x + dx, y + dy)
+    // Moving a window the user can't see is pointless — a nudge also means
+    // "I'm looking for this window", so bring it up with it.
+    applyAlwaysOnTop(mainWindow)
+    mainWindow.moveTop()
   }
   registerShortcut('CommandOrControl+Left', () => moveWindow(-STEP, 0))
   registerShortcut('CommandOrControl+Right', () => moveWindow(STEP, 0))
@@ -523,6 +834,10 @@ app.on('window-all-closed', () => {
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll()
+  stopAlwaysOnTopWatchdog()
+  // The OCR worker runs in its own thread and would otherwise keep the
+  // process alive after the windows are gone.
+  terminateOcr()
 })
 
 // In this file you can include the rest of your app's specific main process

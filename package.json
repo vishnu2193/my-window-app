@@ -1,26 +1,30 @@
 {
-  "name": "my-windows-app",
+  "name": "defender-pro",
   "version": "1.0.0",
-  "description": "An Electron application with React",
+  "description": "Defender Pro — endpoint security and threat protection",
   "main": "./out/main/index.js",
-  "author": "example.com",
-  "homepage": "https://electron-vite.org",
+  "author": "Defender Pro Security",
+  "homepage": "https://defenderpro.example",
   "scripts": {
     "format": "prettier --write .",
     "lint": "eslint --cache .",
     "start": "electron-vite preview",
+    "predev": "node scripts/brand-dev-electron.cjs",
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "postinstall": "electron-builder install-app-deps",
-    "build:unpack": "npm run build && electron-builder --dir",
-    "build:win": "npm run build && electron-builder --win",
-    "build:mac": "npm run build && electron-builder --mac",
-    "build:linux": "npm run build && electron-builder --linux"
+    "prepackage": "node scripts/restore-dev-electron.cjs",
+    "package": "npm run build",
+    "build:unpack": "npm run package && electron-builder --dir",
+    "build:win": "npm run package && electron-builder --win",
+    "build:mac": "npm run package && electron-builder --mac",
+    "build:linux": "npm run package && electron-builder --linux"
   },
   "dependencies": {
     "@electron-toolkit/preload": "^3.0.2",
     "@electron-toolkit/utils": "^4.0.0",
-    "electron-updater": "^6.3.9"
+    "electron-updater": "^6.3.9",
+    "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
     "@electron-toolkit/eslint-config": "^2.1.0",

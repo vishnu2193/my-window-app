@@ -1,5 +1,5 @@
-appId: com.electron.app
-productName: my-windows-app
+appId: com.defenderpro.app
+productName: Defender Pro
 directories:
   buildResources: build
 files:
@@ -10,14 +10,29 @@ files:
   - '!{.env,.env.*,.npmrc,pnpm-lock.yaml}'
 asarUnpack:
   - resources/**
+  # tesseract.js spawns a worker and loads its wasm core from real file
+  # paths, which don't exist inside an asar archive.
+  - node_modules/tesseract.js/**
+  - node_modules/tesseract.js-core/**
 win:
-  executableName: my-windows-app
+  executableName: Defender Pro
+  # Without this, electron-builder only looks for an icon in
+  # directories.buildResources ("build/", which doesn't exist here) and falls
+  # back to the stock Electron icon with
+  # "default Electron icon is used  reason=application icon is not set".
+  # The real icons live in resources/, next to the ones the main process
+  # imports. This .ico is multi-resolution (16/24/32/48/64/128/256) and the
+  # 256x256 entry is the one electron-builder requires; the NSIS installer
+  # and uninstaller pick their icons up from here too.
+  icon: resources/icon.ico
 nsis:
   artifactName: ${name}-${version}-setup.${ext}
   shortcutName: ${productName}
   uninstallDisplayName: ${productName}
   createDesktopShortcut: always
 mac:
+  # 512x512 PNG; electron-builder converts it to the .icns macOS needs.
+  icon: resources/icon.png
   entitlementsInherit: build/entitlements.mac.plist
   extendInfo:
     - NSCameraUsageDescription: Application requests access to the device's camera.
@@ -28,15 +43,21 @@ mac:
 dmg:
   artifactName: ${name}-${version}.${ext}
 linux:
+  icon: resources/icon.png
   target:
     - AppImage
     - snap
     - deb
-  maintainer: electronjs.org
-  category: Utility
+  maintainer: Defender Pro Security
+  category: Security
 appImage:
   artifactName: ${name}-${version}.${ext}
 npmRebuild: false
+# Package the Electron binary already installed as a devDependency instead of
+# re-downloading it. The download goes through a TLS-inspecting proxy here and
+# fails with "self-signed certificate in certificate chain"; this also keeps
+# the packaged runtime identical to the one used by `npm run dev`.
+electronDist: node_modules/electron/dist
 publish:
   provider: generic
   url: https://example.com/auto-updates
