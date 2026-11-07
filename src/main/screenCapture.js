@@ -1,0 +1,133 @@
+import { desktopCapturer, screen } from 'electron'
+import fs from 'fs'
+import path from 'path'
+import os from 'os'
+import { hideApp, showApp } from './windowManager'
+
+// The renderer only ever draws this into a ~46×30 status thumbnail, so
+// shipping the full-resolution screenshot to it (~560 KB of base64 per
+// capture, held in React state) is pure waste.
+const PREVIEW_WIDTH = 240
+const PREVIEW_QUALITY = 70
+
+function toPreviewDataUrl(image) {
+  const small =
+    image.getSize().width > PREVIEW_WIDTH
+      ? image.resize({ width: PREVIEW_WIDTH, quality: 'good' })
+      : image
+  return `data:image/jpeg;base64,${small.toJPEG(PREVIEW_QUALITY).toString('base64')}`
+}
+
+// desktopCapturer.getSources() is a native call with no timeout of its own;
+// it has been observed to hang indefinitely on some Windows machines (GPU
+// driver hiccups, DRM-protected content on screen, etc.). Without a bound
+// here, that hang would leave the window hidden forever (showApp() below
+// never runs) and captureBusy stuck true forever — i.e. the whole app
+// looking permanently frozen/hidden until it's killed and restarted.
+const CAPTURE_SOURCES_TIMEOUT_MS = 8000
+
+// Some applications (banking apps, DRM video, and this app's own
+// "Invisible to screen share" mode) call SetWindowDisplayAffinity to opt out
+// of screen capture. Windows then hands *every* capturer — this one, OBS,
+// Teams, Zoom — a black rectangle where that window is. That is the OS
+// enforcing the other app's choice and there is no way around it, so the
+// only useful thing to do is recognise it and say so, instead of running OCR
+// on black pixels and reporting "no text found".
+const BLACK_LEVEL = 24 // per-channel value below which a pixel counts as black
+export const PROTECTED_BLACK_RATIO = 0.35
+
+// Fraction of the captured frame that is essentially black. Sampled on a
+// coarse grid (a few thousand pixels) rather than per-pixel, since a 4K
+// screenshot is ~33M of them and this runs on the main process.
+function measureBlackRatio(image) {
+  try {
+    const { width, height } = image.getSize()
+    if (!width || !height) return 0
+    const bitmap = image.toBitmap() // BGRA, 4 bytes per pixel
+    const stepX = Math.max(1, Math.floor(width / 80))
+    const stepY = Math.max(1, Math.floor(height / 50))
+    let sampled = 0
+    let dark = 0
+    for (let y = 0; y < height; y += stepY) {
+      for (let x = 0; x < width; x += stepX) {
+        const i = (y * width + x) * 4
+        sampled++
+        if (bitmap[i] < BLACK_LEVEL && bitmap[i + 1] < BLACK_LEVEL && bitmap[i + 2] < BLACK_LEVEL) {
+          dark++
+        }
+      }
+    }
+    return sampled ? dark / sampled : 0
+  } catch (err) {
+    console.error('Could not measure the captured frame:', err)
+    return 0
+  }
+}
+
+// Grabs a full-resolution screenshot of the primary display via
+// desktopCapturer. Shared by captureScreen() below (which then downsizes it
+// to a status-strip preview) and regionCapture.js (which needs the full
+// pixels to crop a user-selected region out of) — both want the same
+// source-lookup/timeout behavior, so it lives in one place instead of two.
+export async function capturePrimaryDisplayImage() {
+  const display = screen.getPrimaryDisplay()
+  const scaleFactor = display.scaleFactor || 1
+  const sources = await Promise.race([
+    desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: {
+        width: Math.round(display.size.width * scaleFactor),
+        height: Math.round(display.size.height * scaleFactor)
+      }
+    }),
+    new Promise((_, reject) =>
+      setTimeout(
+        () => reject(new Error('Timed out waiting for desktopCapturer.getSources()')),
+        CAPTURE_SOURCES_TIMEOUT_MS
+      )
+    )
+  ])
+  const source = sources.find((s) => s.display_id === String(display.id)) || sources[0]
+  if (!source || source.thumbnail.isEmpty()) throw new Error('No screen source available')
+  return { image: source.thumbnail, display, scaleFactor }
+}
+
+// Hides the app window, captures the whole screen behind it, restores the
+// window, and returns the saved PNG's path plus a small preview for the UI
+// (the app itself is never in frame). Returns null if anything failed.
+export async function captureScreen() {
+  hideApp()
+  await new Promise((r) => setTimeout(r, 250))
+
+  let image = null
+  try {
+    ;({ image } = await capturePrimaryDisplayImage())
+  } catch (err) {
+    console.error('Screen capture failed:', err)
+    return null
+  } finally {
+    // The pixels are already in memory by this point, so bring the window
+    // back before doing any encoding/disk work — that keeps it hidden for
+    // the capture itself and nothing more.
+    showApp()
+  }
+
+  try {
+    const tempFile = path.join(os.tmpdir(), 'screenshot-' + Date.now() + '.png')
+    const png = image.toPNG()
+    // Async so a multi-megabyte write doesn't block the main process (and
+    // with it every window and global shortcut) while it lands on disk.
+    await fs.promises.writeFile(tempFile, png)
+    console.log('Screenshot saved:', tempFile, png.length, 'bytes')
+    const blackRatio = measureBlackRatio(image)
+    if (blackRatio > PROTECTED_BLACK_RATIO) {
+      console.warn(
+        `[capture] ${Math.round(blackRatio * 100)}% of the frame is black — a capture-protected window is likely on screen`
+      )
+    }
+    return { path: tempFile, preview: toPreviewDataUrl(image), blackRatio }
+  } catch (err) {
+    console.error('Saving the screenshot failed:', err)
+    return null
+  }
+}

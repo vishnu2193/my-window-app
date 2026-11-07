@@ -93,7 +93,16 @@ const SYSTEM_PROMPT =
   'then give a brief explanation. Be concise — a few sentences at most. ' +
   'If the screenshot contains no answerable question, say so in one line and describe what it shows.'
 
-// User-editable prompts (Settings → Prompts). `ai` is the instruction sent
+// Conversational counterpart to SYSTEM_PROMPT, used by AI chat mode. The
+// screenshot prompt assumes every message is an image of the user's screen,
+// which reads wrong once there's a back-and-forth thread.
+const CHAT_SYSTEM_PROMPT =
+  'You are a helpful assistant in a chat window. Answer the user directly and correctly. ' +
+  'Keep replies concise — a few sentences unless more detail is clearly needed. ' +
+  'When the user attaches a screenshot, identify the question or task shown in it and ' +
+  'answer that, naming the correct option first for multiple choice. ' +
+  'Earlier messages in the conversation are context — use them when the user refers back.'
+
 // alongside the screenshot in AI answer mode; `lens` is the text typed into
 // Google's search box in Lens mode, which is searched together with the
 // uploaded image. Both fall back to these defaults when cleared.
@@ -336,7 +345,15 @@ class ApiError extends Error {
   }
 }
 
-async function singleAttempt({ provider, apiKey, model, content, timeoutMs = REQUEST_TIMEOUT_MS }) {
+async function singleAttempt({
+  provider,
+  apiKey,
+  model,
+  content,
+  history = [],
+  systemPrompt = SYSTEM_PROMPT,
+  timeoutMs = REQUEST_TIMEOUT_MS
+}) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
@@ -354,10 +371,7 @@ async function singleAttempt({ provider, apiKey, model, content, timeoutMs = REQ
         model,
         max_tokens: 700,
         ...(provider.extraBody || {}),
-        messages: [
-          { role: 'system', content: SYSTEM_PROMPT },
-          { role: 'user', content }
-        ]
+        messages: [{ role: 'system', content: systemPrompt }, ...history, { role: 'user', content }]
       }),
       signal: controller.signal
     })
@@ -447,7 +461,15 @@ function quotaError(provider, chain, err) {
 // REQUEST_TIMEOUT_MS would leave a capture spinning for minutes. Giving up
 // early lets answerFromScreenshot fall back to OCR while the user is still
 // looking at the screen they captured.
-async function chatCompletion({ provider, apiKey, model, content, onProgress = () => {} }) {
+async function chatCompletion({
+  provider,
+  apiKey,
+  model,
+  content,
+  history = [],
+  systemPrompt = SYSTEM_PROMPT,
+  onProgress = () => {}
+}) {
   const chain = [model, ...(provider.fallbackModels || []).filter((m) => m !== model)]
   const deadline = Date.now() + TOTAL_BUDGET_MS
   const remaining = () => deadline - Date.now()
@@ -469,6 +491,8 @@ async function chatCompletion({ provider, apiKey, model, content, onProgress = (
           apiKey,
           model: candidate,
           content,
+          history,
+          systemPrompt,
           timeoutMs: Math.min(REQUEST_TIMEOUT_MS, remaining())
         })
         return { answer, model: candidate, fellBack: candidate !== model }
@@ -640,5 +664,63 @@ export async function answerFromScreenshot({ imagePath, onProgress = () => {} })
       needsKey: false,
       note: `${provider.label} could not answer (${visionError.message}) — showing the text read from your screen.`
     }
+  }
+}
+
+// Only the last few turns are replayed: a long thread of screenshot answers
+// would blow past the token budget (and the per-request max_tokens) long
+// before it stopped being useful as context.
+const MAX_HISTORY_TURNS = 10
+
+/**
+ * Answers a typed message in AI chat mode, with the conversation so far as
+ * context. Unlike answerFromScreenshot there's no OCR fallback — a typed
+ * question has no image to read — so a missing key is reported directly.
+ *
+ * @param {object}   params
+ * @param {string}   params.text     The user's new message.
+ * @param {Array}    params.history  Prior turns as `{ role, content }` pairs.
+ * @param {Function} params.onProgress
+ */
+export async function answerFromChat({ text, history = [], onProgress = () => {} }) {
+  const question = String(text || '').trim()
+  if (!question) return { error: 'Nothing to ask' }
+
+  const { provider, apiKey, model, ready } = resolveConfig()
+  if (!ready) {
+    return {
+      needsKey: true,
+      error: `No ${provider.label} API key set — add one in Settings to chat.`
+    }
+  }
+
+  // Images are dropped from replayed turns: re-sending every past screenshot
+  // on each message multiplies the request size with little added context.
+  const trimmed = history
+    .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && m.content)
+    .slice(-MAX_HISTORY_TURNS)
+    .map((m) => ({ role: m.role, content: String(m.content) }))
+
+  try {
+    onProgress(`Asking ${model}…`)
+    const result = await chatCompletion({
+      provider,
+      apiKey,
+      model,
+      content: question,
+      history: trimmed,
+      systemPrompt: CHAT_SYSTEM_PROMPT,
+      onProgress
+    })
+    return {
+      source: 'chat',
+      model: result.model,
+      answer: result.answer,
+      needsKey: false,
+      note: result.fellBack ? `${model} was unavailable — answered with ${result.model}.` : null
+    }
+  } catch (error) {
+    console.error('[ai] chat call failed:', error)
+    return { error: error.message }
   }
 }

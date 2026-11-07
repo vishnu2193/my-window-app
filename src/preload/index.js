@@ -10,6 +10,14 @@ const api = {
   // AI answer mode (no browser automation): capture → vision model, or local
   // OCR when no API key is configured.
   captureAndAnswer: () => ipcRenderer.invoke('capture-and-answer'),
+  // AI chat mode: send a typed message plus the thread so far for context.
+  chatAnswer: (text, history) => ipcRenderer.invoke('ai:chat', { text, history }),
+  // Screen share mode: read the live screen with local OCR and get back a
+  // ready-to-load Google search URL for it.
+  readScreenAndQuery: () => ipcRenderer.invoke('screen:read-and-query'),
+  // Lens-style "copy background text": drag-select a region of the screen,
+  // OCR it locally, and copy the result straight to the clipboard.
+  copyRegionText: () => ipcRenderer.invoke('region:select-and-copy'),
   getAiSettings: () => ipcRenderer.invoke('ai:get-settings'),
   setAiSettings: (settings) => ipcRenderer.invoke('ai:set-settings', settings),
   testAiConnection: () => ipcRenderer.invoke('ai:test-connection')
