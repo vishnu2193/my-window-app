@@ -2,7 +2,7 @@ import { desktopCapturer, screen } from 'electron'
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
-import { hideApp, showApp } from './windowManager'
+import { hideApp, showApp, suspendContentProtectionForCapture } from './windowManager'
 
 // The renderer only ever draws this into a ~46×30 status thumbnail, so
 // shipping the full-resolution screenshot to it (~560 KB of base64 per
@@ -39,7 +39,7 @@ export const PROTECTED_BLACK_RATIO = 0.35
 // Fraction of the captured frame that is essentially black. Sampled on a
 // coarse grid (a few thousand pixels) rather than per-pixel, since a 4K
 // screenshot is ~33M of them and this runs on the main process.
-function measureBlackRatio(image) {
+export function measureBlackRatio(image) {
   try {
     const { width, height } = image.getSize()
     if (!width || !height) return 0
@@ -96,6 +96,12 @@ export async function capturePrimaryDisplayImage() {
 // window, and returns the saved PNG's path plus a small preview for the UI
 // (the app itself is never in frame). Returns null if anything failed.
 export async function captureScreen() {
+  // See the comment on suspendContentProtectionForCapture: the window is
+  // about to be genuinely hidden for this capture anyway, so there is
+  // nothing for content protection to do here except risk the
+  // hide/show-triggers-a-black-rectangle bug — drop it for the duration and
+  // put it back once the window is visible again.
+  const restoreProtection = suspendContentProtectionForCapture()
   hideApp()
   await new Promise((r) => setTimeout(r, 250))
 
@@ -106,9 +112,11 @@ export async function captureScreen() {
     console.error('Screen capture failed:', err)
     return null
   } finally {
-    // The pixels are already in memory by this point, so bring the window
-    // back before doing any encoding/disk work — that keeps it hidden for
-    // the capture itself and nothing more.
+    // Restore protection before the window becomes visible again, then show
+    // it — the pixels are already in memory by this point, so bring the
+    // window back before doing any encoding/disk work — that keeps it
+    // hidden for the capture itself and nothing more.
+    restoreProtection()
     showApp()
   }
 

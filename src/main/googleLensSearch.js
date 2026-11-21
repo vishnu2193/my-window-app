@@ -1,6 +1,25 @@
 import { webContents } from 'electron'
 import { getPrompts } from './ai'
 
+// Guard every step with a timeout so a stuck CDP call can't hang the UI.
+// Module-level (not re-created per search) since it closes over nothing
+// but its own arguments.
+const withTimeout = (promise, label, ms = 8000) =>
+  Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`Timed out: ${label}`)), ms))
+  ])
+
+// Repeatedly runs checkFn until it returns truthy or timeoutMs elapses.
+async function pollUntil(checkFn, timeoutMs, intervalMs = 400) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await checkFn()) return true
+    await new Promise((r) => setTimeout(r, intervalMs))
+  }
+  return false
+}
+
 // Drives the real Google Images "search by image" upload via DevTools
 // Protocol: sets the file directly on the page's (hidden) file input, same
 // as a human picking a file, so it rides the actual browser session/cookies
@@ -8,23 +27,6 @@ import { getPrompts } from './ai'
 export async function searchGoogleLensInWebview(contentsId, imagePath, notify = () => {}) {
   const wc = webContents.fromId(contentsId)
   if (!wc) throw new Error('Target browser view not found')
-
-  // Guard every step with a timeout so a stuck CDP call can't hang the UI.
-  const withTimeout = (promise, label, ms = 8000) =>
-    Promise.race([
-      promise,
-      new Promise((_, reject) => setTimeout(() => reject(new Error(`Timed out: ${label}`)), ms))
-    ])
-
-  // Repeatedly runs checkFn until it returns truthy or timeoutMs elapses.
-  const pollUntil = async (checkFn, timeoutMs, intervalMs = 400) => {
-    const deadline = Date.now() + timeoutMs
-    while (Date.now() < deadline) {
-      if (await checkFn()) return true
-      await new Promise((r) => setTimeout(r, intervalMs))
-    }
-    return false
-  }
 
   // Navigating away from a page that's still mid-load makes Electron reject
   // loadURL with ERR_ABORTED for the *previous* page — that's an expected

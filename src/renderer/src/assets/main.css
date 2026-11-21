@@ -1056,56 +1056,54 @@ code {
 }
 
 /* ── On-screen keyboard ────────────────────────────────────────────────
-   Floats over the embedded browser instead of taking layout space, so the
-   Google page (and its live suggestion list) stays fully visible behind it.
-   The surface is deliberately translucent + blurred for the same reason. */
+   Docked full-width across the bottom of the stage instead of floating as a
+   small centered card, like a phone/secure-keyboard sheet — but kept in the
+   app's own dark palette (surface/line/accent tokens) rather than the
+   light theme a reference design might use. */
 .vkeyboard {
   position: absolute;
-  left: 50%;
-  bottom: 10px;
-  transform: translateX(-50%);
+  left: 0;
+  right: 0;
+  bottom: 0;
   z-index: 20;
-  width: min(410px, calc(100% - 20px));
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 7px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-lg);
-  background: rgba(2, 6, 23, 0.62);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  gap: 8px;
+  padding: 8px 14px 12px;
+  border-top: 1px solid var(--line-strong);
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
+  /* No backdrop-filter here: in this transparent/frameless window,
+     backdrop-filter blur gets composited across the whole render target
+     instead of staying scoped to this panel, blurring everything behind
+     it (including content outside the panel's own bounds). A plain
+     low-alpha tint gives the glass look without that side effect. */
+  background: rgba(10, 16, 32, 0.22);
   box-shadow: var(--shadow-2);
-  /* Dimmed until hovered, so it never hides the results it sits on top of. */
-  opacity: 0.82;
-  transition: opacity 0.18s ease;
 }
 
-.vkeyboard:hover,
-.vkeyboard:focus-within {
-  opacity: 1;
+/* Decorative drag-handle grip, centered above the header — a familiar
+   affordance cue for a bottom sheet, even though it isn't draggable. */
+.vkeyboard__grip {
+  align-self: center;
+  width: 42px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--line-strong);
 }
 
 .vkeyboard__bar {
   display: flex;
   align-items: center;
-  gap: 6px;
-}
-
-/* The toolbar-sized close button would tower over the compact keys. */
-.vkeyboard__bar .icon-btn {
-  width: 24px;
-  height: 24px;
-  font-size: 11px;
+  gap: 8px;
 }
 
 .vkeyboard__query {
   flex: 1;
   min-width: 0;
   padding: 5px 9px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   border-radius: var(--r-sm);
-  background: var(--surface-sunken);
+  background: #161d2e;
   color: var(--text-1);
   font-size: 11.5px;
   overflow: hidden;
@@ -1113,48 +1111,177 @@ code {
   white-space: nowrap;
 }
 
+/* Text-style "Hide keyboard ⌄" control (not an icon button), matching the
+   reference design's link-like affordance in the panel header. */
+.vkeyboard__hide {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 5px 9px;
+  border: none;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.vkeyboard__hide:hover {
+  color: var(--text-1);
+}
+
+.vkeyboard__hide-chevron {
+  font-size: 13px;
+  line-height: 1;
+}
+
+.vkeyboard__suggestions {
+  display: flex;
+  justify-content: center;
+  gap: 5px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.vkeyboard__suggestion {
+  flex: 0 0 auto;
+  max-width: 160px;
+  padding: 5px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  /* Solid enough to stay legible no matter what's showing through the
+     glass panel behind it (unlike the panel's own backdrop, these aren't
+     meant to be see-through — only the key/chip itself needs contrast). */
+  background: #27324a;
+  color: var(--text-1);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  transition:
+    background-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.vkeyboard__suggestion:hover {
+  background: #334469;
+}
+
 .vkeyboard__grid {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
 }
 
 .vkeyboard__row {
   display: flex;
   justify-content: center;
-  gap: 4px;
+  gap: 5px;
 }
 
 .vkeyboard__key {
-  min-width: 23px;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.1);
+  min-width: 26px;
+  padding: 7px 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  /* Solid, not glassy — the panel behind these is the transparent part;
+     the keys themselves need to read clearly no matter what's showing
+     through it. */
+  background: #27324a;
   color: var(--text-1);
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1.4;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
   transition:
     background-color 0.15s ease,
     box-shadow 0.15s ease;
 }
 
 .vkeyboard__key:hover {
-  background: var(--line-strong);
+  background: #334469;
+}
+
+.vkeyboard__key:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .vkeyboard__key--wide {
-  min-width: 62px;
-  flex: 1;
-  max-width: 118px;
+  min-width: 46px;
+  flex: 0 0 auto;
 }
 
 .vkeyboard__key--active {
   background: var(--accent);
   color: #fff;
   box-shadow: var(--ring);
+}
+
+/* Bottom action row: "123"/🌐 placeholders stay compact, space grows to
+   fill the remaining width, and Search reads as the primary button. */
+.vkeyboard__row--actions {
+  gap: 6px;
+}
+
+.vkeyboard__key--mini {
+  min-width: 40px;
+  flex: 0 0 auto;
+}
+
+.vkeyboard__key--space {
+  flex: 1;
+  background: #27324a;
+  color: var(--text-2);
+}
+
+.vkeyboard__key--search {
+  flex: 0 0 auto;
+  min-width: 100px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 700;
+}
+
+.vkeyboard__key--search:hover {
+  background: var(--accent-hi);
+}
+
+.vkeyboard__key--search.vkeyboard__key--active {
+  box-shadow: var(--ring);
+}
+
+/* Floating restore button, shown bottom-right once the panel has been
+   "hidden" (minimized) rather than fully closed. */
+.vkeyboard-restore {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 20;
+  width: 42px;
+  height: 42px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 18px;
+  box-shadow: var(--shadow-2);
+  transition:
+    transform 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.vkeyboard-restore:hover {
+  background: var(--accent-hi);
+  transform: translateY(-1px);
 }
 
 /* ── Scrollbars ────────────────────────────────────────────────────── */

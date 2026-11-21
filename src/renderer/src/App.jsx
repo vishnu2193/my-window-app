@@ -17,6 +17,13 @@ import { useAiChat } from './hooks/useAiChat'
 import { useCapturePipelines } from './hooks/useCapturePipelines'
 import { useGoogleKeyboard } from './hooks/useGoogleKeyboard'
 
+// Static tab list for the top-right segmented switcher — hoisted so this
+// array (and its two label objects) isn't rebuilt on every App render.
+const TOP_TABS = [
+  { id: 'home', label: '🛡️ Protection' },
+  { id: 'settings', label: '⚙️ Settings' }
+]
+
 // Composition root. Each feature owns its own state in a hook under ./hooks;
 // App only wires them together and renders. The call order below is load
 // bearing: the webview hook owns the progress strip that both the chat and
@@ -66,11 +73,15 @@ function App() {
 
   const {
     isOpen: keyboardOpen,
+    minimized: keyboardMinimized,
     query: keyboardQuery,
     updateQuery: updateKeyboardQuery,
     toggle: toggleKeyboard,
-    close: closeKeyboard,
-    search: searchWithKeyboard
+    minimize: minimizeKeyboard,
+    restore: restoreKeyboard,
+    search: searchWithKeyboard,
+    suggestions: keyboardSuggestions,
+    selectSuggestion: selectKeyboardSuggestion
   } = useGoogleKeyboard({ webview, searchMode, setSearchMode })
 
   // Both the toolbar button and the global shortcut go through here so the
@@ -91,12 +102,24 @@ function App() {
   // stable callback for the same reason as above.
   const openSettingsTab = useCallback(() => setActiveTab('settings'), [])
 
+  // Ctrl+K cycles the keyboard through the same three states as using it by
+  // hand: closed → open, open → hidden (minimized), hidden → open again.
+  const toggleKeyboardVisibility = useCallback(() => {
+    if (!keyboardOpen) toggleKeyboard()
+    else if (keyboardMinimized) restoreKeyboard()
+    else minimizeKeyboard()
+  }, [keyboardOpen, keyboardMinimized, toggleKeyboard, restoreKeyboard, minimizeKeyboard])
+
   // The main process detects a quick double-tap of "S" globally and asks us
   // to run the same flow as clicking the button; Ctrl+Shift+C does the same
   // for region copy. useIpcEvent keeps the handler in a ref, so these never
   // resubscribe and never close over a stale searchMode.
   useIpcEvent('trigger-capture', runCapture)
   useIpcEvent('trigger-region-copy', copyRegionText)
+  // Registered globally in the main process (not a renderer keydown
+  // listener) so it still fires while the embedded Google page — a separate
+  // guest process — has keyboard focus.
+  useIpcEvent('trigger-toggle-keyboard', toggleKeyboardVisibility)
 
   return (
     <div className="app">
@@ -162,10 +185,17 @@ function App() {
               />
               <span className="pill__divider" />
               {/* On-screen keyboard: arrow keys highlight a key, Enter types
-                  it, and its Search key runs a plain Google search. */}
+                  it, and its Search key runs a plain Google search. Cycles
+                  the same closed → open → hidden → open states as Ctrl+K. */}
               <ToolbarIconButton
-                onClick={toggleKeyboard}
-                title={keyboardOpen ? 'Close on-screen keyboard' : 'Open on-screen keyboard'}
+                onClick={toggleKeyboardVisibility}
+                title={
+                  !keyboardOpen
+                    ? 'Open on-screen keyboard (Ctrl+K)'
+                    : keyboardMinimized
+                      ? 'Show on-screen keyboard (Ctrl+K)'
+                      : 'Hide on-screen keyboard (Ctrl+K)'
+                }
                 icon="⌨️"
                 variant={keyboardOpen ? 'on' : undefined}
               />
@@ -179,10 +209,7 @@ function App() {
             </div>
           )}
           <div className="pill">
-            {[
-              { id: 'home', label: '🛡️ Protection' },
-              { id: 'settings', label: '⚙️ Settings' }
-            ].map((tab) => (
+            {TOP_TABS.map((tab) => (
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
@@ -243,15 +270,29 @@ function App() {
               isCapturing={isCapturing}
             />
           )}
-          {/* Floats over the embedded Google page (rather than shrinking it)
+          {/* Docked over the embedded Google page (rather than shrinking it)
               so the results/suggestions stay fully visible behind it. */}
-          {keyboardOpen && (
+          {keyboardOpen && !keyboardMinimized && (
             <VirtualKeyboard
               query={keyboardQuery}
               onQueryChange={updateKeyboardQuery}
               onSearch={searchWithKeyboard}
-              onClose={closeKeyboard}
+              onClose={minimizeKeyboard}
+              suggestions={keyboardSuggestions}
+              onSuggestionSelect={selectKeyboardSuggestion}
             />
+          )}
+          {/* "Hide keyboard" tucks the panel away without ending the typing
+              session — this restores it from the bottom-right corner. */}
+          {keyboardOpen && keyboardMinimized && (
+            <button
+              className="vkeyboard-restore"
+              aria-label="Show keyboard"
+              title="Show keyboard"
+              onClick={restoreKeyboard}
+            >
+              ⌨️
+            </button>
           )}
         </div>
       )}
@@ -290,6 +331,7 @@ function App() {
               <ShortcutRow label="Scan screen" keys={['Ctrl', 'Alt', 'S']} />
               <ShortcutRow label="Show / hide window" keys={['Ctrl', 'Shift', 'H']} />
               <ShortcutRow label="Force window back on top" keys={['Ctrl', 'Shift', 'R']} />
+              <ShortcutRow label="Show / hide on-screen keyboard" keys={['Ctrl', 'K']} />
               <ShortcutRow label="Move window" keys={['Ctrl', '←↑↓→']} />
             </Section>
             <Section

@@ -2,8 +2,12 @@ import { BrowserWindow, clipboard, ipcMain } from 'electron'
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
-import { hideApp, showApp } from './windowManager'
-import { capturePrimaryDisplayImage } from './screenCapture'
+import { hideApp, showApp, suspendContentProtectionForCapture } from './windowManager'
+import {
+  capturePrimaryDisplayImage,
+  measureBlackRatio,
+  PROTECTED_BLACK_RATIO
+} from './screenCapture'
 import { extractText } from './ai'
 
 // Minimal, self-contained drag-to-select overlay: dims the screen, lets the
@@ -13,8 +17,7 @@ import { extractText } from './ai'
 // window with no app UI of its own, so it doesn't need a bundler entry.
 // nodeIntegration is only safe here because the window never loads anything
 // but this trusted, locally-built markup.
-function overlayHtml() {
-  return `<!doctype html>
+const OVERLAY_HTML = `<!doctype html>
 <html><head><meta charset="utf-8" />
 <style>
   /* Plain arrow everywhere, including while dragging: a crosshair (or an
@@ -68,7 +71,11 @@ function overlayHtml() {
     })
   </script>
 </body></html>`
-}
+
+// Encoded once at module load instead of on every region selection — the
+// markup never changes, so re-serializing and re-encoding it per capture
+// was wasted work on a string that's always identical.
+const OVERLAY_DATA_URL = `data:text/html;charset=utf-8,${encodeURIComponent(OVERLAY_HTML)}`
 
 let overlayWindow = null
 
@@ -139,7 +146,7 @@ function pickRegion(display) {
       overlayWindow = null
       onCancel()
     })
-    overlayWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(overlayHtml())}`)
+    overlayWindow.loadURL(OVERLAY_DATA_URL)
   })
 }
 
@@ -155,6 +162,13 @@ export async function selectRegionAndCopyText(onProgress = () => {}) {
   if (busy) return { error: 'Already selecting a region — please wait' }
   busy = true
   try {
+    // See suspendContentProtectionForCapture in windowManager.js: this
+    // window is about to be genuinely hidden for the capture anyway, so
+    // drop content protection for the duration to avoid the Windows bug
+    // where hiding/showing a protected window makes it paint as solid black
+    // in screenshots instead of properly letting whatever is behind it
+    // (like the page the user is trying to copy from) show through.
+    const restoreProtection = suspendContentProtectionForCapture()
     hideApp()
     await new Promise((r) => setTimeout(r, 250))
 
@@ -165,6 +179,7 @@ export async function selectRegionAndCopyText(onProgress = () => {}) {
       console.error('Region capture failed:', err)
       return { error: 'Screen capture failed' }
     } finally {
+      restoreProtection()
       showApp()
     }
 
@@ -186,10 +201,21 @@ export async function selectRegionAndCopyText(onProgress = () => {}) {
     try {
       onProgress('Reading selected text…')
       const cropped = image.crop(crop)
+      // Check the selection itself, not the whole screen — a black rect can
+      // sit over just this one region (a capture-protected window, DRM
+      // video) while the rest of the screenshot is completely normal.
+      const blackRatio = measureBlackRatio(cropped)
       tempFile = path.join(os.tmpdir(), 'region-ocr-' + Date.now() + '.png')
       await fs.promises.writeFile(tempFile, cropped.toPNG())
       const text = await extractText(tempFile)
-      if (!text) return { error: 'No readable text found in that selection' }
+      if (!text) {
+        return {
+          error:
+            blackRatio > PROTECTED_BLACK_RATIO
+              ? 'That selection came through black — it overlaps a window that blocks screen capture (banking/DRM content, or this app itself). Move or resize the app window so it is not over the area you want to copy, then try again.'
+              : 'No readable text found in that selection'
+        }
+      }
 
       clipboard.writeText(text)
       return { ok: true, text }

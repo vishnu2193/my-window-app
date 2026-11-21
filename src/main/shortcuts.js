@@ -77,6 +77,19 @@ export function registerAppShortcuts() {
     mainWindow.webContents.send('trigger-region-copy')
   })
 
+  // On-screen keyboard hide/show toggle, from anywhere — including while the
+  // embedded Google page (a separate guest process) has keyboard focus,
+  // which a renderer-only keydown listener would never see.
+  let lastKeyboardToggleAt = 0
+  registerShortcut('CommandOrControl+K', () => {
+    const now = Date.now()
+    if (now - lastKeyboardToggleAt < 400) return
+    lastKeyboardToggleAt = now
+    const mainWindow = getMainWindow()
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    mainWindow.webContents.send('trigger-toggle-keyboard')
+  })
+
   // Nudge the window around the screen with Ctrl + Arrow keys.
   const STEP = 40
   const moveWindow = (dx, dy) => {

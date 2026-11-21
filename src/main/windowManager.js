@@ -131,6 +131,31 @@ export function showApp() {
   mainWindow?.focus()
 }
 
+// Windows has a long-standing bug (electron/electron#29085, #45990, #47834)
+// where a content-protected window that gets hidden and shown again can
+// start rendering as a solid BLACK rectangle in screenshots/captures instead
+// of properly passing through to whatever is behind it. This app hides and
+// re-shows its own window on *every single capture* (hideApp()/showApp()),
+// which is exactly the trigger — so a capture taken right after an earlier
+// one can come back with a black hole sitting where this (supposedly
+// invisible) window is, right over whatever the user was trying to read.
+// Protection is only meaningful while the window is actually visible (for
+// live tools like Zoom/Teams); during this app's own captures the window is
+// genuinely hidden anyway, so there is nothing to protect — dropping it for
+// the duration sidesteps the bug entirely instead of trying to out-guess it.
+export function suspendContentProtectionForCapture() {
+  if (!contentProtectionOn) return () => {}
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.setContentProtection(false)
+  }
+  return () => {
+    if (!contentProtectionOn) return
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) win.setContentProtection(true)
+    }
+  }
+}
+
 export function setContentProtection(enabled) {
   const on = Boolean(enabled)
   contentProtectionOn = on

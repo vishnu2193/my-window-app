@@ -1,5 +1,12 @@
 import { memo, useEffect, useRef, useState } from 'react'
 
+// Static view-switcher tabs — hoisted so this array (and its two label
+// objects) isn't rebuilt on every render.
+const VIEW_TABS = [
+  { id: 'live', label: '🖥️ Live screen' },
+  { id: 'results', label: '🔎 Results' }
+]
+
 // Screen share mode's stage: a live mirror of the primary screen plus the
 // Google results for whatever the last scan read off it. Both stay mounted —
 // hiding the video with CSS instead of unmounting keeps the capture stream
@@ -79,10 +86,7 @@ export const ScreenSharePanel = memo(function ScreenSharePanel({
     <div className="screenshare">
       <div className="screenshare__bar">
         <div className="pill">
-          {[
-            { id: 'live', label: '🖥️ Live screen' },
-            { id: 'results', label: '🔎 Results' }
-          ].map((tab) => (
+          {VIEW_TABS.map((tab) => (
             <button
               key={tab.id}
               onClick={() => onViewChange(tab.id)}
