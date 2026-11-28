@@ -44,10 +44,8 @@ function App() {
     useWindowProtection()
   const [aiSettings, setAiSettings] = useAiSettings()
 
-  // The embedded browser only renders in 'lens' mode, so it has to be told
-  // when it's been mounted or unmounted.
-  const webview = useGoogleWebview(searchMode === 'lens')
-  const { webviewRef, webviewKey, lensUrl, status: searchStatus } = webview
+  const webview = useGoogleWebview()
+  const { attachWebview, webviewKey, lensUrl, status: searchStatus } = webview
 
   const {
     messages: chatMessages,
@@ -123,7 +121,7 @@ function App() {
 
   return (
     <div className="app">
-      <header className="topbar">
+      <header className={`topbar${keyboardOpen && !keyboardMinimized ? ' topbar--hidden' : ''}`}>
         <div className="brand">
           <div className="brand__mark">🛡️</div>
           <div className="brand__text">
@@ -143,14 +141,15 @@ function App() {
           </div>
         </div>
         <div className="topbar__actions">
-          {/* Quick-access toolbar: capture + mode + hide, grouped into one
-              pill (same look/feel as the tab switcher) instead of separate
-              floating buttons with captions that collided. Shortcuts live in
-              an in-app tooltip (not the native `title` one, which lingered on
-              screen after the window hid).
-              "Invisible to share" is intentionally NOT mirrored here — it
-              stays Settings-only so a stray click can't turn off screen-share
-              protection mid-call. */}
+          {/* Quick-access toolbar: capture + mode + region copy + keyboard,
+              grouped into one pill (same look/feel as the tab switcher)
+              instead of separate floating buttons with captions that
+              collided. Shortcuts live in an in-app tooltip (not the native
+              `title` one, which lingered on screen after the window hid).
+              "Hide window" is intentionally NOT in this toolbar — it used to
+              sit here but got hit by accidental clicks; it's Settings-only
+              now (same as "Invisible to share" below), while Ctrl+Shift+H
+              still hides it instantly without needing a click at all. */}
           {activeTab === 'home' && (
             <div className="pill">
               <ToolbarIconButton
@@ -198,13 +197,6 @@ function App() {
                 }
                 icon="⌨️"
                 variant={keyboardOpen ? 'on' : undefined}
-              />
-              <span className="pill__divider" />
-              <ToolbarIconButton
-                onClick={hideWindow}
-                title="Hide window (Ctrl+Shift+H)"
-                icon="🫥"
-                variant="danger"
               />
             </div>
           )}
@@ -256,9 +248,9 @@ function App() {
               key={webviewKey}
               // eslint-disable-next-line react/no-unknown-property -- Electron-specific <webview> attribute
               partition={webviewKey}
-              ref={webviewRef}
+              ref={attachWebview}
               src={lensUrl}
-              className="webview"
+              className={`webview${keyboardOpen && !keyboardMinimized ? ' webview--hidden' : ''}`}
             />
           )}
           {searchMode === 'screen' && (
@@ -270,8 +262,11 @@ function App() {
               isCapturing={isCapturing}
             />
           )}
-          {/* Docked over the embedded Google page (rather than shrinking it)
-              so the results/suggestions stay fully visible behind it. */}
+          {/* Replaces the embedded Google page full-screen (rather than
+              shrinking or docking over it) while the search field has
+              focus, so the page's own logo/results never show through
+              mid-typing — the <webview> above is hidden (not removed) for
+              exactly as long as this is shown. */}
           {keyboardOpen && !keyboardMinimized && (
             <VirtualKeyboard
               query={keyboardQuery}

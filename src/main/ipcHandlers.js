@@ -49,9 +49,6 @@ function registerDisplayMediaHandler() {
 export function registerIpcHandlers() {
   registerDisplayMediaHandler()
 
-  // IPC test
-  ipcMain.on('ping', () => console.log('pong'))
-
   ipcMain.on('window:hide', () => {
     hideApp()
   })

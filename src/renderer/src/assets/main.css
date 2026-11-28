@@ -74,134 +74,6 @@ code {
   margin: 0;
 }
 
-.logo {
-  margin-bottom: 20px;
-  -webkit-user-drag: none;
-  height: 128px;
-  width: 128px;
-  will-change: filter;
-  transition: filter 300ms;
-}
-
-.logo:hover {
-  filter: drop-shadow(0 0 1.2em #6988e6aa);
-}
-
-.creator {
-  font-size: 14px;
-  line-height: 16px;
-  color: var(--ev-c-text-2);
-  font-weight: 600;
-  margin-bottom: 10px;
-}
-
-.text {
-  font-size: 28px;
-  color: var(--ev-c-text-1);
-  font-weight: 700;
-  line-height: 32px;
-  text-align: center;
-  margin: 0 10px;
-  padding: 16px 0;
-}
-
-.tip {
-  font-size: 16px;
-  line-height: 24px;
-  color: var(--ev-c-text-2);
-  font-weight: 600;
-}
-
-.react {
-  background: -webkit-linear-gradient(315deg, #087ea4 55%, #7c93ee);
-  background-clip: text;
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  font-weight: 700;
-}
-
-.actions {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding-top: 16px;
-  justify-content: flex-start;
-}
-
-.action {
-  flex-shrink: 0;
-}
-
-.action a {
-  cursor: pointer;
-  text-decoration: none;
-  display: inline-block;
-  border: 1px solid transparent;
-  text-align: center;
-  font-weight: 600;
-  white-space: nowrap;
-  border-radius: 8px;
-  padding: 12px 24px;
-  line-height: 1.5;
-  font-size: 15px;
-  background-color: #3b82f6;
-  color: #ffffff;
-  transition: all 0.3s ease;
-  box-shadow: 0 2px 8px rgba(59, 130, 246, 0.3);
-}
-
-.action a:hover {
-  background-color: #2563eb;
-  box-shadow: 0 4px 12px rgba(59, 130, 246, 0.5);
-  transform: translateY(-2px);
-}
-
-.versions {
-  position: absolute;
-  bottom: 30px;
-  margin: 0 auto;
-  padding: 15px 0;
-  font-family: 'Menlo', 'Lucida Console', monospace;
-  display: inline-flex;
-  overflow: hidden;
-  align-items: center;
-  border-radius: 22px;
-  background-color: #202127;
-  backdrop-filter: blur(24px);
-}
-
-.versions li {
-  display: block;
-  float: left;
-  border-right: 1px solid var(--ev-c-gray-1);
-  padding: 0 20px;
-  font-size: 14px;
-  line-height: 14px;
-  opacity: 0.8;
-  &:last-child {
-    border: none;
-  }
-}
-
-@media (max-width: 720px) {
-  .text {
-    font-size: 20px;
-  }
-}
-
-@media (max-width: 620px) {
-  .versions {
-    display: none;
-  }
-}
-
-@media (max-width: 350px) {
-  .tip,
-  .actions {
-    display: none;
-  }
-}
-
 /* ── App shell ─────────────────────────────────────────────────────────
    Fixed header, single scrolling content region. The shell itself never
    scrolls, so the toolbar stays put and only the panel beneath moves. */
@@ -228,7 +100,9 @@ code {
   margin-right: -4px;
 }
 
-/* Positioning context for the floating on-screen keyboard overlay. */
+/* Positioning context for the small "restore keyboard" button (the search
+   overlay itself is `position: fixed` and ignores this — see
+   `.search-overlay`). */
 .app__body--stage {
   position: relative;
 }
@@ -241,6 +115,20 @@ code {
   gap: 12px;
   padding-bottom: 12px;
   border-bottom: 1px solid var(--line);
+  opacity: 1;
+  transition: opacity 200ms ease;
+}
+
+/* While the focused-search overlay is open, the Defender Pro header (brand
+   mark, mode pill, toolbar buttons) is hidden the same way the embedded
+   webview is — it's part of the same window, so the overlay's own
+   deliberately-transparent backdrop (see `.search-overlay`) can't mask it
+   on its own; it would otherwise keep showing through above the search
+   panel. Opacity (not `display: none`) so layout/size stays put and the
+   fade matches the overlay's own transition. */
+.topbar--hidden {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .brand {
@@ -413,10 +301,6 @@ code {
 
 .icon-btn--go:hover:not(:disabled) {
   background: #0ea371;
-}
-
-.icon-btn--danger:hover:not(:disabled) {
-  background: rgba(239, 68, 68, 0.22);
 }
 
 .icon-btn:disabled {
@@ -838,6 +722,20 @@ code {
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-2);
+  opacity: 1;
+  transition: opacity 200ms ease;
+}
+
+/* While the focused-search overlay is open, the embedded Google page is
+   hidden rather than shrunk or left showing underneath a translucent panel
+   — this is what actually keeps its logo/results off-screen while typing
+   (the overlay's own tint/blur can't reliably mask it, see `.search-overlay`
+   above). It stays mounted (not display:none) so in-page scripts keep
+   running — the overlay's live suggestions are scraped from this same
+   page. */
+.webview--hidden {
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* ── Screen share mode ─────────────────────────────────────────────── */
@@ -1055,146 +953,262 @@ code {
   box-shadow: var(--ring);
 }
 
-/* ── On-screen keyboard ────────────────────────────────────────────────
-   Docked full-width across the bottom of the stage instead of floating as a
-   small centered card, like a phone/secure-keyboard sheet — but kept in the
-   app's own dark palette (surface/line/accent tokens) rather than the
-   light theme a reference design might use. */
-.vkeyboard {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
+/* ── Focused search overlay ────────────────────────────────────────────
+   This app is a floating, always-on-top overlay with a transparent window
+   (see windowManager.js) — wherever nothing is explicitly painted, whatever
+   is behind the app (desktop, another window) shows straight through, the
+   same as the rest of the UI (topbar, margins, etc.). This search overlay
+   keeps that: it paints no backdrop of its own, so only the centered glass
+   panel and the keyboard dock below are actually opaque/glassy — the space
+   around them stays see-through instead of being covered by a flat or
+   gradient fill. The embedded Google page is hidden for exactly as long as
+   this is showing (see App.jsx's `webview--hidden`), so its own content
+   never shows through underneath the panel while typing. */
+.search-overlay {
+  /* Fixed (not absolute) so it covers the whole window edge-to-edge,
+     including the top bar and the app shell's own outer padding — the
+     overlay used to be scoped to `.app__body--stage`'s content box, which
+     left the Defender Pro header visible above it and a strip of the
+     app's bottom padding visible below the keyboard. */
+  position: fixed;
+  inset: 0;
   z-index: 20;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 8px 14px 12px;
-  border-top: 1px solid var(--line-strong);
-  border-radius: var(--r-lg) var(--r-lg) 0 0;
-  /* No backdrop-filter here: in this transparent/frameless window,
-     backdrop-filter blur gets composited across the whole render target
-     instead of staying scoped to this panel, blurring everything behind
-     it (including content outside the panel's own bounds). A plain
-     low-alpha tint gives the glass look without that side effect. */
-  background: rgba(10, 16, 32, 0.22);
+  align-items: center;
+  gap: 14px;
+  padding: 10px 16px 16px;
+  background: transparent;
+  opacity: 0;
+  transition: opacity 240ms ease;
+}
+
+.search-overlay--visible {
+  opacity: 1;
+}
+
+.search-overlay--closing {
+  opacity: 0;
+}
+
+/* Centered glass card — field + suggestions live here, not spread across
+   the full width/height of the overlay. Low alpha + a light blur: enough
+   tint/border to read as a distinct panel, but see-through enough that
+   whatever's behind the window (e.g. another app's text) stays legible
+   through it rather than being washed out by a heavy tint/blur. */
+.search-overlay__panel {
+  width: min(560px, 100%);
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: var(--r-lg);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background:
+    linear-gradient(160deg, rgba(110, 150, 255, 0.1), transparent 60%),
+    rgba(20, 40, 90, 0.32);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
   box-shadow: var(--shadow-2);
 }
 
-/* Decorative drag-handle grip, centered above the header — a familiar
-   affordance cue for a bottom sheet, even though it isn't draggable. */
-.vkeyboard__grip {
-  align-self: center;
-  width: 42px;
-  height: 4px;
-  border-radius: 999px;
-  background: var(--line-strong);
-}
-
-.vkeyboard__bar {
+.search-overlay__bar {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.vkeyboard__query {
-  flex: 1;
-  min-width: 0;
-  padding: 5px 9px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-sm);
-  background: #161d2e;
-  color: var(--text-1);
-  font-size: 11.5px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.search-overlay__icon-btn {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  font-size: 15px;
 }
 
-/* Text-style "Hide keyboard ⌄" control (not an icon button), matching the
-   reference design's link-like affordance in the panel header. */
-.vkeyboard__hide {
+.search-overlay__icon-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.search-overlay__field {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 999px;
+  background: rgba(8, 14, 36, 0.3);
+}
+
+.search-overlay__field-icon {
+  flex: 0 0 auto;
+  font-size: 13px;
+  opacity: 0.85;
+}
+
+.search-overlay__input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: none;
+  outline: none;
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+}
+
+.search-overlay__input::placeholder {
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.search-overlay__clear {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
+  font-size: 10px;
+}
+
+.search-overlay__clear:hover {
+  background: rgba(255, 255, 255, 0.3);
+}
+
+.search-overlay__cancel {
+  flex: 0 0 auto;
+  padding: 6px 4px;
+  border: none;
+  background: none;
+  color: #fff;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.search-overlay__cancel:hover {
+  opacity: 0.8;
+}
+
+.search-overlay__suggestions-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px;
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 11px;
+}
+
+.search-overlay__suggestions {
+  min-height: 0;
+  max-height: 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  border-radius: var(--r-md);
+}
+
+.search-overlay__suggestion {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 3px;
-  padding: 5px 9px;
+  gap: 10px;
+  padding: 9px 12px;
   border: none;
-  background: none;
-  color: var(--text-2);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: #fff;
   font: inherit;
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
+  font-size: 12.5px;
+  text-align: left;
+  transition: background-color 0.15s ease;
 }
 
-.vkeyboard__hide:hover {
-  color: var(--text-1);
+.search-overlay__suggestion:hover {
+  background: rgba(255, 255, 255, 0.1);
 }
 
-.vkeyboard__hide-chevron {
-  font-size: 13px;
-  line-height: 1;
+.search-overlay__suggestion--active {
+  background: rgba(255, 255, 255, 0.18);
 }
 
-.vkeyboard__suggestions {
-  display: flex;
-  justify-content: center;
-  gap: 5px;
-  overflow-x: auto;
-  padding-bottom: 2px;
-}
-
-.vkeyboard__suggestion {
+.search-overlay__suggestion-icon {
   flex: 0 0 auto;
-  max-width: 160px;
-  padding: 5px 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: 999px;
-  /* Solid enough to stay legible no matter what's showing through the
-     glass panel behind it (unlike the panel's own backdrop, these aren't
-     meant to be see-through — only the key/chip itself needs contrast). */
-  background: #27324a;
-  color: var(--text-1);
-  font: inherit;
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
+  opacity: 0.75;
+  font-size: 12px;
+}
+
+.search-overlay__suggestion-text {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-  transition:
-    background-color 0.15s ease,
-    box-shadow 0.15s ease;
+  white-space: nowrap;
 }
 
-.vkeyboard__suggestion:hover {
-  background: #334469;
+.search-overlay__suggestion-insert {
+  flex: 0 0 auto;
+  opacity: 0.6;
+  font-size: 12px;
 }
 
-.vkeyboard__grid {
+/* Lets the backdrop show through between the floating panel and the
+   keyboard dock below, instead of the two touching edge-to-edge. */
+.search-overlay__spacer {
+  flex: 1;
+  min-height: 10px;
+}
+
+/* On-screen keyboard, docked as its own glass bar at the bottom of the
+   overlay — same low-alpha, light-blur glass treatment as the panel above
+   it, so whatever's behind the window keeps reading through clearly. */
+.search-overlay__keyboard {
+  flex: 0 0 auto;
+  width: min(640px, 100%);
+  padding: 10px 12px;
+  border-radius: var(--r-lg);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(20, 40, 90, 0.3);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  box-shadow: var(--shadow-2);
+}
+
+.search-overlay__grid {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.vkeyboard__row {
+.search-overlay__row {
   display: flex;
   justify-content: center;
   gap: 5px;
 }
 
-.vkeyboard__key {
+.search-overlay__key {
   min-width: 26px;
   padding: 7px 4px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   border-radius: 7px;
-  /* Solid, not glassy — the panel behind these is the transparent part;
-     the keys themselves need to read clearly no matter what's showing
-     through it. */
-  background: #27324a;
-  color: var(--text-1);
+  /* Solid, not glassy — the keys need to read clearly over the blurred
+     blue backdrop behind them. */
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
   font: inherit;
   font-size: 12px;
   font-weight: 600;
@@ -1206,44 +1220,44 @@ code {
     box-shadow 0.15s ease;
 }
 
-.vkeyboard__key:hover {
-  background: #334469;
+.search-overlay__key:hover {
+  background: rgba(255, 255, 255, 0.2);
 }
 
-.vkeyboard__key:disabled {
+.search-overlay__key:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
 
-.vkeyboard__key--wide {
+.search-overlay__key--wide {
   min-width: 46px;
   flex: 0 0 auto;
 }
 
-.vkeyboard__key--active {
-  background: var(--accent);
-  color: #fff;
+.search-overlay__key--active {
+  background: #fff;
+  color: #18398f;
   box-shadow: var(--ring);
 }
 
 /* Bottom action row: "123"/🌐 placeholders stay compact, space grows to
    fill the remaining width, and Search reads as the primary button. */
-.vkeyboard__row--actions {
+.search-overlay__row--actions {
   gap: 6px;
 }
 
-.vkeyboard__key--mini {
+.search-overlay__key--mini {
   min-width: 40px;
   flex: 0 0 auto;
 }
 
-.vkeyboard__key--space {
+.search-overlay__key--space {
   flex: 1;
-  background: #27324a;
-  color: var(--text-2);
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.85);
 }
 
-.vkeyboard__key--search {
+.search-overlay__key--search {
   flex: 0 0 auto;
   min-width: 100px;
   background: var(--accent);
@@ -1251,11 +1265,11 @@ code {
   font-weight: 700;
 }
 
-.vkeyboard__key--search:hover {
+.search-overlay__key--search:hover {
   background: var(--accent-hi);
 }
 
-.vkeyboard__key--search.vkeyboard__key--active {
+.search-overlay__key--search.search-overlay__key--active {
   box-shadow: var(--ring);
 }
 

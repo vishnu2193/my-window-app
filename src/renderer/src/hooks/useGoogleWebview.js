@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { useIpcEvent } from './useIpcEvent'
 
 /**
@@ -9,13 +9,23 @@ import { useIpcEvent } from './useIpcEvent'
  * status setter here (rather than inside useCapturePipelines) also breaks a
  * dependency cycle — the chat hook clears the status when a question settles,
  * while the capture hook needs the chat hook's appendMessage.
- *
- * @param {boolean} mounted Whether the <webview> is currently rendered, i.e.
- *   searchMode === 'lens'. Switching modes mounts a different element, so the
- *   dom-ready listeners have to be reattached.
  */
-export function useGoogleWebview(mounted) {
+export function useGoogleWebview() {
   const webviewRef = useRef(null)
+  // Cleans up the previous <webview> node's listeners before a new one (or
+  // none) takes its place — see attachWebview below.
+  const cleanupRef = useRef(null)
+  // The URL the embedded page is actually sitting on right now, tracked from
+  // real navigation events rather than the `lensUrl` state. In-page actions
+  // (typing + submitting Google's own search form) navigate the guest page
+  // without ever touching `lensUrl`, so `lensUrl` — and therefore the
+  // <webview>'s `src` attribute — goes stale the moment that happens. See
+  // attachWebview for why this matters.
+  const lastUrlRef = useRef('https://www.google.com')
+  // Set right before prepareFreshSession swaps in a new partition/key, so the
+  // next attachWebview call knows this remount is a deliberate "start clean"
+  // one and shouldn't restore the previous page.
+  const freshSessionRef = useRef(false)
   // A unique, non-"persist:" partition gives the webview a brand-new, fully
   // isolated (empty cookies/storage) session. Regenerated before every
   // capture so leftover Google session cookies from a previous capture can
@@ -70,6 +80,7 @@ export function useGoogleWebview(mounted) {
   const prepareFreshSession = useCallback(async () => {
     const previousId = webviewRef.current?.getWebContentsId()
     captureCounterRef.current += 1
+    freshSessionRef.current = true
     setWebviewKey(`lens-${captureCounterRef.current}`)
     for (let i = 0; i < 50; i++) {
       const wv = webviewRef.current
@@ -86,29 +97,84 @@ export function useGoogleWebview(mounted) {
     return null
   }, [])
 
-  // The webview renders pages in a separate process, so our own CSS can't
-  // reach it — force the plain arrow cursor inside it too, on every page it
-  // loads. Re-runs whenever webviewKey changes since that remounts a
-  // brand-new <webview> element that needs its own listener.
-  useEffect(() => {
-    const wv = webviewRef.current
-    if (!wv) return
+  // Attaches the dom-ready listeners directly to whatever <webview> DOM node
+  // React just (dis)connected, instead of reacting to state like webviewKey.
+  // A plain useEffect keyed on webviewKey/mode missed remounts that don't
+  // touch either of those — e.g. leaving the Home tab unmounts the <webview>
+  // (it lives inside the tab's JSX), and coming back remounts a brand-new
+  // node with the *same* key, so the old effect never re-ran and the fresh
+  // node never got its listeners. That silently broke the arrow-cursor CSS
+  // injection and, worse, loadTick (which drives re-typing the on-screen
+  // keyboard's text into the reloaded page's search box) — so the keyboard
+  // kept showing what had been typed while the actual Google page, having
+  // reloaded from scratch, no longer had it.
+  const attachWebview = useCallback((node) => {
+    cleanupRef.current?.()
+    cleanupRef.current = null
+    webviewRef.current = node
+    if (!node) return
+
+    if (freshSessionRef.current) {
+      // Deliberate fresh-partition remount (image search pipeline) — start
+      // clean on whatever `src` this new node was actually given, don't
+      // resurrect the previous session's page.
+      freshSessionRef.current = false
+      lastUrlRef.current = node.getAttribute('src') || 'https://www.google.com'
+    } else if (lastUrlRef.current && lastUrlRef.current !== node.getAttribute('src')) {
+      // A plain remount (e.g. the Home tab was hidden and shown again, which
+      // unmounts/remounts the <webview> without ever touching webviewKey)
+      // tore down the old guest page and recreated this one from whatever
+      // `src` it last *rendered* with. That's stale whenever the user
+      // navigated inside the page itself (typing + submitting Google's own
+      // search form) without going through setLensUrl — so restore the page
+      // it actually last showed instead of silently reverting to it.
+      //
+      // Captured into a const rather than read again inside the listener:
+      // this new node's own initial navigation to its (stale) `src` fires
+      // `did-navigate` before `dom-ready`, and trackUrl below would
+      // otherwise have already overwritten lastUrlRef.current with that
+      // stale URL by the time this listener runs.
+      const restoreUrl = lastUrlRef.current
+      node.addEventListener(
+        'dom-ready',
+        () => {
+          node.loadURL(restoreUrl)
+        },
+        { once: true }
+      )
+    }
+
     const forceArrowCursor = () => {
-      wv.insertCSS('*, *:hover { cursor: default !important; }').catch(() => {})
+      node.insertCSS('*, *:hover { cursor: default !important; }').catch(() => {})
     }
     // Every finished navigation replaces the page's search box, so the
     // on-screen keyboard's text has to be re-injected into the new one.
     const markLoaded = () => setLoadTick((tick) => tick + 1)
-    wv.addEventListener('dom-ready', forceArrowCursor)
-    wv.addEventListener('dom-ready', markLoaded)
-    return () => {
-      wv.removeEventListener('dom-ready', forceArrowCursor)
-      wv.removeEventListener('dom-ready', markLoaded)
+    // Keeps lastUrlRef pointing at wherever the page actually is, including
+    // in-page navigations (e.g. submitting the search form) that never flow
+    // through setLensUrl.
+    const trackUrl = () => {
+      try {
+        lastUrlRef.current = node.getURL()
+      } catch {
+        // not attached yet
+      }
     }
-  }, [webviewKey, mounted])
+    node.addEventListener('dom-ready', forceArrowCursor)
+    node.addEventListener('dom-ready', markLoaded)
+    node.addEventListener('did-navigate', trackUrl)
+    node.addEventListener('did-navigate-in-page', trackUrl)
+    cleanupRef.current = () => {
+      node.removeEventListener('dom-ready', forceArrowCursor)
+      node.removeEventListener('dom-ready', markLoaded)
+      node.removeEventListener('did-navigate', trackUrl)
+      node.removeEventListener('did-navigate-in-page', trackUrl)
+    }
+  }, [])
 
   return {
     webviewRef,
+    attachWebview,
     webviewKey,
     lensUrl,
     setLensUrl,

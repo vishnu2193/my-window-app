@@ -1,6 +1,5 @@
 import { app, shell, BrowserWindow } from 'electron'
 import { join } from 'path'
-import { is } from '@electron-toolkit/utils'
 import iconPng from '../../resources/icon.png?asset'
 import iconIco from '../../resources/icon.ico?asset'
 
@@ -28,10 +27,6 @@ const ALWAYS_ON_TOP_LEVEL = 'screen-saver'
 
 export function getMainWindow() {
   return mainWindow
-}
-
-export function isContentProtectionOn() {
-  return contentProtectionOn
 }
 
 export function applyAlwaysOnTop(win) {
@@ -258,7 +253,15 @@ export function createWindow(bounds) {
 
   // HMR for renderer base on electron-vite cli.
   // Load the remote URL for development or the local html file for production.
-  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
+  // Note: don't gate this on `is.dev` (which is `!app.isPackaged`) — the dev
+  // branding script (scripts/brand-dev-electron.cjs) renames electron.exe to
+  // "Defender Pro.exe" so the taskbar/Task Manager show the right name, but
+  // Electron's isPackaged detection considers any exe not named "electron*"
+  // to be packaged. That silently made is.dev false in dev builds, which
+  // caused the app to always load the stale, pre-built out/renderer bundle
+  // instead of the live Vite dev server. ELECTRON_RENDERER_URL is only ever
+  // set by electron-vite's dev CLI, so it alone is a reliable dev-mode check.
+  if (process.env['ELECTRON_RENDERER_URL']) {
     mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
   } else {
     mainWindow.loadFile(join(__dirname, '../renderer/index.html'))

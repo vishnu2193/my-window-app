@@ -28,6 +28,18 @@ export const ScreenSharePanel = memo(function ScreenSharePanel({
   // True while a big part of the live frame is black, which on Windows means
   // a capture-protected window (banking app, DRM video) is on screen.
   const [frameBlocked, setFrameBlocked] = useState(false)
+  // Scratch canvas for the black-frame sampler below — created once and
+  // reused for the component's whole lifetime instead of being rebuilt every
+  // time `view` flips back to 'live' (switching to Results and back is
+  // common mid-session, and there's no reason to throw this tiny canvas away
+  // each time).
+  const sampleCanvasRef = useRef(null)
+  if (!sampleCanvasRef.current) {
+    const canvas = document.createElement('canvas')
+    canvas.width = 64
+    canvas.height = 36
+    sampleCanvasRef.current = { canvas, ctx: canvas.getContext('2d', { willReadFrequently: true }) }
+  }
   useEffect(() => {
     let cancelled = false
     let stream = null
@@ -59,10 +71,7 @@ export const ScreenSharePanel = memo(function ScreenSharePanel({
   // seconds — far too little work to matter, unlike reading full frames.
   useEffect(() => {
     if (view !== 'live') return
-    const canvas = document.createElement('canvas')
-    canvas.width = 64
-    canvas.height = 36
-    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    const { canvas, ctx } = sampleCanvasRef.current
     const check = () => {
       const video = videoRef.current
       if (!video || !video.videoWidth) return
