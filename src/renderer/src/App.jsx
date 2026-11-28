@@ -211,6 +211,34 @@ function App() {
               </button>
             ))}
           </div>
+          {/* Stand in for the native title-bar minimize/close buttons the
+              frameless window doesn't have (see windowManager.js). Hidden
+              entirely while "Invisible to screen share" is on — the whole
+              point of that mode is nothing stands out as something to click
+              by accident, and there'd be nothing left to restore the window
+              from if Close were clicked while it's meant to be unnoticeable
+              anyway. Ctrl+Shift+H / the tray-less hide shortcut remains the
+              way to bring it back either way. */}
+          {!protectedFromCapture && (
+            <div className="winctl">
+              <button
+                className="winctl__btn"
+                aria-label="Minimize"
+                title="Minimize"
+                onClick={() => window.api.minimizeWindow()}
+              >
+                &#8211;
+              </button>
+              <button
+                className="winctl__btn winctl__btn--close"
+                aria-label="Close"
+                title="Close"
+                onClick={() => window.api.closeWindow()}
+              >
+                &#10005;
+              </button>
+            </div>
+          )}
         </div>
       </header>
       {/* Home tab */}

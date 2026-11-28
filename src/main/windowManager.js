@@ -29,6 +29,22 @@ export function getMainWindow() {
   return mainWindow
 }
 
+// Called by the renderer's own header buttons, which stand in for the
+// native title-bar minimize/close controls the frameless window no longer
+// has (see `frame: false` below) — those two still need *some* way to
+// trigger them.
+export function minimizeMainWindow() {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize()
+}
+
+// `close()` (not `hide()`/`app.quit()` directly) so it goes through the
+// window's normal close path — `window-all-closed` in main/index.js already
+// calls `app.quit()` for it on Windows, so this always fully exits with
+// nothing left running in the background or taskbar.
+export function closeMainWindow() {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close()
+}
+
 export function applyAlwaysOnTop(win) {
   if (!win || win.isDestroyed()) return
   if (!alwaysOnTopOn) {
@@ -182,6 +198,13 @@ export function createWindow(bounds) {
     autoHideMenuBar: true,
     skipTaskbar: true,
     resizable: true,
+    // No native title bar — its minimize/close buttons are replaced by the
+    // renderer's own header controls (App.jsx), which can be hidden while
+    // "Invisible to screen share" is on (so nothing stands out as something
+    // to click by accident) in a way the OS's own title bar never could be.
+    // The header area is marked as a drag region in CSS to make up for the
+    // lost native title-bar dragging.
+    frame: false,
     alwaysOnTop: alwaysOnTopOn,
     // Lets the renderer make its background crisply see-through when
     // "Invisible to screen share" is on — must be set here, can't be

@@ -117,6 +117,12 @@ code {
   border-bottom: 1px solid var(--line);
   opacity: 1;
   transition: opacity 200ms ease;
+  /* The window is frameless (see windowManager.js) — there's no native
+     title bar left to drag it by, so the header stands in for one. Every
+     clickable control inside it (buttons, tabs, the window controls below)
+     opts back out with `no-drag`, since a drag region otherwise swallows
+     clicks instead of firing them. */
+  -webkit-app-region: drag;
 }
 
 /* While the focused-search overlay is open, the Defender Pro header (brand
@@ -220,6 +226,40 @@ code {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+  -webkit-app-region: no-drag;
+}
+
+/* Stand-ins for the native title bar's minimize/close buttons (the window
+   has none — see `.topbar`'s drag region above). Kept visually separate
+   from the toolbar/tab pills since these act on the whole app window, not
+   a feature inside it. */
+.winctl {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.winctl__btn {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 26px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.winctl__btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-1);
+}
+
+.winctl__btn--close:hover {
+  background: #e81123;
+  color: #fff;
 }
 
 /* ── Pills: toolbar + segmented tabs share one container look ──────── */
@@ -1016,7 +1056,10 @@ code {
 
 .search-overlay__bar {
   display: flex;
-  align-items: center;
+  /* flex-start (not center) so Back/Cancel stay pinned to the field's first
+     line instead of drifting to its vertical middle once typing a long
+     query grows the field past one line. */
+  align-items: flex-start;
   gap: 8px;
 }
 
@@ -1041,29 +1084,60 @@ code {
   flex: 1;
   min-width: 0;
   display: flex;
-  align-items: center;
+  /* flex-start (not center) so the icon/clear button stay pinned to the
+     first line instead of drifting to the vertical middle once the field
+     below grows past one line. */
+  align-items: flex-start;
   gap: 7px;
   padding: 8px 10px;
   border: 1px solid rgba(255, 255, 255, 0.3);
-  border-radius: 999px;
+  border-radius: 18px;
   background: rgba(8, 14, 36, 0.3);
+  transition:
+    border-color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+/* The real textarea never actually loses DOM focus while arrow-navigating
+   suggestions/keyboard keys (so typing keeps working), so its native
+   `:focus` outline can't show whether typing/editing is "live" right now —
+   it's always focused either way. This class instead tracks `pos == null`
+   (nothing arrow-highlighted), the same signal the rest of the component
+   already uses for "plain typing mode", giving a visible cue for when the
+   field itself is the thing that'll react to keystrokes/Enter. */
+.search-overlay__field--active {
+  border-color: rgba(120, 170, 255, 0.85);
+  box-shadow: 0 0 0 3px rgba(90, 140, 255, 0.28);
 }
 
 .search-overlay__field-icon {
   flex: 0 0 auto;
   font-size: 13px;
   opacity: 0.85;
+  /* Keeps the icon vertically centered on the textarea's first line
+     specifically (not the field's own padding box), matching where it sat
+     back when the field was a fixed single-line pill. */
+  margin-top: 2px;
 }
 
 .search-overlay__input {
   flex: 1;
   min-width: 0;
+  min-height: 0;
+  /* Caps growth so a very long paste still leaves the suggestions list and
+     keyboard reachable, rather than pushing them arbitrarily far down. */
+  max-height: 110px;
   border: none;
   background: none;
   outline: none;
+  resize: none;
+  overflow-y: auto;
   color: #fff;
   font: inherit;
   font-size: 13px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .search-overlay__input::placeholder {
@@ -1076,6 +1150,7 @@ code {
   place-items: center;
   width: 20px;
   height: 20px;
+  margin-top: 2px;
   border: none;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.18);

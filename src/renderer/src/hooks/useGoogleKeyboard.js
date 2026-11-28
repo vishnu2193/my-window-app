@@ -183,6 +183,19 @@ export function useGoogleKeyboard({ webview, searchMode, setSearchMode }) {
       setSearchMode('lens')
       suppressBoxSyncRef.current = true
       setSuggestions([])
+      // Submitting the search form starts a brand-new top-level navigation,
+      // which aborts whatever navigation the page is still mid-flight on —
+      // including its own *initial* page load, if Search gets pressed that
+      // quickly (right after opening the keyboard for the first time). That
+      // abort is harmless (the results page loads anyway), but it surfaces
+      // as a noisy "Error occurred in handler for 'GUEST_VIEW_MANAGER_CALL'"
+      // in the terminal. Waiting here for the current navigation to
+      // actually finish — not just for the box to exist, which can be true
+      // well before Chromium itself considers the page "loaded" — avoids
+      // starting the new one while the old one is still settling.
+      for (let attempt = 0; attempt < 20 && webviewRef.current?.isLoading(); attempt++) {
+        await new Promise((r) => setTimeout(r, 100))
+      }
       // Forces the real box to hold exactly `trimmed` right before
       // submitting it, rather than trusting whatever it currently has. The
       // keystroke-sync effect above re-types the box on a polling retry

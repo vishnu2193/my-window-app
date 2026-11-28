@@ -4,6 +4,10 @@ import { electronAPI } from '@electron-toolkit/preload'
 // Custom APIs for renderer
 const api = {
   hideWindow: () => ipcRenderer.send('window:hide'),
+  // Replaces the native title bar's minimize/close buttons, which the
+  // frameless main window (see windowManager.js) no longer has.
+  minimizeWindow: () => ipcRenderer.send('window:minimize'),
+  closeWindow: () => ipcRenderer.send('window:close'),
   setContentProtection: (enabled) => ipcRenderer.invoke('window:set-content-protection', enabled),
   setAlwaysOnTop: (enabled) => ipcRenderer.invoke('window:set-always-on-top', enabled),
   resizeBy: (dw, dh) => ipcRenderer.send('window:resize-by', dw, dh),

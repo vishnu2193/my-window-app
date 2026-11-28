@@ -16,7 +16,9 @@ import {
   hideApp,
   setContentProtection,
   setAlwaysOnTopPreference,
-  resizeWindowBy
+  resizeWindowBy,
+  minimizeMainWindow,
+  closeMainWindow
 } from './windowManager'
 
 // Live screen-share view (Screen share mode in the renderer). Without a
@@ -51,6 +53,16 @@ export function registerIpcHandlers() {
 
   ipcMain.on('window:hide', () => {
     hideApp()
+  })
+
+  // Stand-ins for the native title-bar minimize/close buttons the frameless
+  // window no longer has — see the header controls in App.jsx.
+  ipcMain.on('window:minimize', () => {
+    minimizeMainWindow()
+  })
+
+  ipcMain.on('window:close', () => {
+    closeMainWindow()
   })
 
   // Guards against overlapping capture/search runs regardless of trigger
