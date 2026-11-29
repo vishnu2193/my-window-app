@@ -21,24 +21,50 @@ import {
   closeMainWindow
 } from './windowManager'
 
+// Window-picker support for Screen share mode: lets the renderer mirror one
+// specific application window (by HWND) instead of always the whole primary
+// screen. `select-window` just records the choice; the next getDisplayMedia
+// call (handled below) is what actually resolves it to a source.
+let selectedWindowSourceId = null
+
+// desktopCapturer's window source ids look like "window:<HWND>:<index>" on
+// Windows — the HWND is the one stable, OS-level handle a caller could later
+// correlate with other Win32 APIs (e.g. to check if the window is still
+// alive), whereas `id`/`index` are Chromium-internal and can change between
+// calls.
+function toWindowEntry(source) {
+  return {
+    id: source.id,
+    hwnd: source.id.split(':')[1] ?? null,
+    name: source.name,
+    thumbnail: source.thumbnail.isEmpty() ? null : source.thumbnail.toDataURL()
+  }
+}
+
 // Live screen-share view (Screen share mode in the renderer). Without a
-// handler Electron rejects getDisplayMedia outright; the user already chose
-// "primary screen, no picker", so resolve it here instead of showing one.
+// handler Electron rejects getDisplayMedia outright; this resolves it to
+// either the user's selected window or the primary screen (the original
+// "no picker" default) instead of showing Chromium's own picker UI.
 function registerDisplayMediaHandler() {
   session.defaultSession.setDisplayMediaRequestHandler(
     (_request, callback) => {
+      const types = selectedWindowSourceId ? ['window'] : ['screen']
       desktopCapturer
-        .getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } })
+        .getSources({ types, thumbnailSize: { width: 0, height: 0 } })
         .then((sources) => {
-          const display = screen.getPrimaryDisplay()
-          const source =
-            sources.find((s) => s.display_id === String(display.id)) || sources[0] || null
+          let source = null
+          if (selectedWindowSourceId) {
+            source = sources.find((s) => s.id === selectedWindowSourceId) || null
+          } else {
+            const display = screen.getPrimaryDisplay()
+            source = sources.find((s) => s.display_id === String(display.id)) || sources[0] || null
+          }
           // Video only: audio loopback isn't needed for reading the screen and
           // asking for it fails outright on some Windows setups.
           callback(source ? { video: source } : {})
         })
         .catch((err) => {
-          console.error('[screen-share] could not list screen sources:', err)
+          console.error('[screen-share] could not list capture sources:', err)
           callback({})
         })
     },
@@ -50,6 +76,26 @@ function registerDisplayMediaHandler() {
 // app.whenReady().
 export function registerIpcHandlers() {
   registerDisplayMediaHandler()
+
+  // Lists capturable application windows for Screen share mode's window
+  // picker. A minimized (or otherwise not-currently-rendering) window
+  // reliably comes back with an empty thumbnail from desktopCapturer — that
+  // is also exactly the case that paints solid black once captured, so it's
+  // filtered out here rather than offered as a pickable-but-broken option.
+  ipcMain.handle('get-windows', async () => {
+    const sources = await desktopCapturer.getSources({
+      types: ['window'],
+      thumbnailSize: { width: 240, height: 150 }
+    })
+    return sources.filter((s) => !s.thumbnail.isEmpty()).map(toWindowEntry)
+  })
+
+  // Records which window (or `null` for "whole screen") the next
+  // getDisplayMedia call in registerDisplayMediaHandler should resolve to.
+  ipcMain.handle('select-window', (_event, sourceId) => {
+    selectedWindowSourceId = sourceId || null
+    return true
+  })
 
   ipcMain.on('window:hide', () => {
     hideApp()

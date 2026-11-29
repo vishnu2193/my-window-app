@@ -794,6 +794,27 @@ code {
   flex-wrap: wrap;
 }
 
+.screenshare__picker {
+  max-width: 220px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface-1);
+  color: var(--text-1);
+  font-size: 12px;
+}
+
+/* Chromium renders a <select>'s dropdown list with the OS's default (white)
+   popup background regardless of the control's own CSS background — only
+   `color-scheme` or each `<option>`'s own background actually reaches that
+   popup. Without this, the light `--text-1` text above becomes invisible on
+   that white popup. Matches the same fix already applied to `.select`
+   elsewhere in this file. */
+.screenshare__picker option {
+  background: #1e293b;
+  color: var(--text-1);
+}
+
 .screenshare__query {
   flex: 1;
   min-width: 0;

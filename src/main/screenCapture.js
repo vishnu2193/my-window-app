@@ -92,6 +92,35 @@ export async function capturePrimaryDisplayImage() {
   return { image: source.thumbnail, display, scaleFactor }
 }
 
+// Right after hideApp()/showApp() toggles window visibility, Windows'
+// desktop-duplication (DXGI) hasn't always finished recompositing by the
+// time desktopCapturer asks for a frame — it can hand back one stale/solid
+// black frame for the *entire* screen, not because anything is genuinely
+// capture-protected, just because the compositor wasn't ready yet. That's
+// the "sometimes the screenshot is just a full black screen" symptom: a
+// one-off timing race, not the SetWindowDisplayAffinity case described
+// above. A frame that's almost entirely black is retried a few times
+// (each with a short backoff) before it's accepted as real — genuinely
+// protected content stays black on every attempt, so this only costs time
+// on the rare transient case and never masks real protection.
+const BLACK_FRAME_RETRY_ATTEMPTS = 3
+const BLACK_FRAME_RETRY_DELAY_MS = 150
+
+export async function capturePrimaryDisplayImageRetrying() {
+  let last = null
+  for (let attempt = 1; attempt <= BLACK_FRAME_RETRY_ATTEMPTS; attempt++) {
+    const result = await capturePrimaryDisplayImage()
+    const blackRatio = measureBlackRatio(result.image)
+    last = { ...result, blackRatio }
+    if (blackRatio <= PROTECTED_BLACK_RATIO || attempt === BLACK_FRAME_RETRY_ATTEMPTS) return last
+    console.warn(
+      `[capture] attempt ${attempt} came back ${Math.round(blackRatio * 100)}% black — retrying in case it's a transient compositor race`
+    )
+    await new Promise((r) => setTimeout(r, BLACK_FRAME_RETRY_DELAY_MS))
+  }
+  return last
+}
+
 // Hides the app window, captures the whole screen behind it, restores the
 // window, and returns the saved PNG's path plus a small preview for the UI
 // (the app itself is never in frame). Returns null if anything failed.
@@ -106,8 +135,9 @@ export async function captureScreen() {
   await new Promise((r) => setTimeout(r, 250))
 
   let image = null
+  let blackRatio = 0
   try {
-    ;({ image } = await capturePrimaryDisplayImage())
+    ;({ image, blackRatio } = await capturePrimaryDisplayImageRetrying())
   } catch (err) {
     console.error('Screen capture failed:', err)
     return null
@@ -127,7 +157,6 @@ export async function captureScreen() {
     // with it every window and global shortcut) while it lands on disk.
     await fs.promises.writeFile(tempFile, png)
     console.log('Screenshot saved:', tempFile, png.length, 'bytes')
-    const blackRatio = measureBlackRatio(image)
     if (blackRatio > PROTECTED_BLACK_RATIO) {
       console.warn(
         `[capture] ${Math.round(blackRatio * 100)}% of the frame is black — a capture-protected window is likely on screen`

@@ -10,6 +10,21 @@ import { registerAppShortcuts } from './shortcuts'
 // is what Windows shows in the taskbar and what names the userData folder.
 app.setName('Defender Pro')
 
+// On some Windows GPU-driver/DWM combinations, Chromium's newer Windows
+// Graphics Capture (WGC) based window/screen capturers hand desktopCapturer
+// and getDisplayMedia a frame before WGC's swapchain hand-off has actually
+// completed, which is what shows up as a solid black window/screen capture.
+// Forcing Chromium back onto its older (GDI-based) capturers avoids that
+// race entirely. Must be set before 'ready' — Chromium picks its capturer
+// implementation at startup and ignores the switch afterwards.
+app.commandLine.appendSwitch('disable-features', 'AllowWgcWindowCapturer,AllowWgcScreenCapturer')
+// A heavier hammer for machines where the above isn't enough (rare — GPU
+// compositing itself, not just WGC, producing black frames). Left off by
+// default since this app relies on GPU compositing for its transparent,
+// always-on-top window; only enable if black frames persist after the
+// switch above:
+// app.disableHardwareAcceleration()
+
 // This method will be called when Electron has finished
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.

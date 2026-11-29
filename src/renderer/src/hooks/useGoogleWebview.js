@@ -138,7 +138,15 @@ export function useGoogleWebview() {
       node.addEventListener(
         'dom-ready',
         () => {
-          node.loadURL(restoreUrl)
+          // A second remount/navigation racing this one aborts it
+          // (ERR_ABORTED) — expected, not a real failure — but loadURL's
+          // promise is otherwise left uncaught, which Electron logs as a
+          // raw internal stack trace. Swallow just that case, matching the
+          // same safeLoadURL pattern used for this in googleLensSearch.js.
+          node.loadURL(restoreUrl).catch((err) => {
+            const isAborted = err?.errno === -3 || /ERR_ABORTED|\(-3\)/.test(String(err?.message))
+            if (!isAborted) console.error('[webview] restoring URL failed:', err)
+          })
         },
         { once: true }
       )

@@ -4,7 +4,7 @@ import path from 'path'
 import os from 'os'
 import { hideApp, showApp, suspendContentProtectionForCapture } from './windowManager'
 import {
-  capturePrimaryDisplayImage,
+  capturePrimaryDisplayImageRetrying,
   measureBlackRatio,
   PROTECTED_BLACK_RATIO
 } from './screenCapture'
@@ -174,7 +174,7 @@ export async function selectRegionAndCopyText(onProgress = () => {}) {
 
     let image, display, scaleFactor
     try {
-      ;({ image, display, scaleFactor } = await capturePrimaryDisplayImage())
+      ;({ image, display, scaleFactor } = await capturePrimaryDisplayImageRetrying())
     } catch (err) {
       console.error('Region capture failed:', err)
       return { error: 'Screen capture failed' }

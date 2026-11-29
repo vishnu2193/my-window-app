@@ -19,6 +19,11 @@ const api = {
   // Screen share mode: read the live screen with local OCR and get back a
   // ready-to-load Google search URL for it.
   readScreenAndQuery: () => ipcRenderer.invoke('screen:read-and-query'),
+  // Window picker for Screen share mode: list capturable app windows (each
+  // with its Windows HWND) and choose one to mirror instead of the whole
+  // screen.
+  getWindows: () => ipcRenderer.invoke('get-windows'),
+  selectWindow: (sourceId) => ipcRenderer.invoke('select-window', sourceId),
   // Lens-style "copy background text": drag-select a region of the screen,
   // OCR it locally, and copy the result straight to the clipboard.
   copyRegionText: () => ipcRenderer.invoke('region:select-and-copy'),
